@@ -269,11 +269,18 @@ EOD uses the INITIALS column for the store and period day. Workbook initials
 carry no submission time. Blank, CLOSED, OFF and N/A entries earn no credit.
 The deck rereads the workbooks, so correcting or clearing initials updates the result.
 
-Register replacement workbooks in the bound project's private script property
-`INITIALS_SOURCES`. Its JSON shape is
-`{"banking":{"2026-12":"<workbook ID>"},"eod":[{"id":"<workbook ID>","start":"2026-09-27","firstPeriod":11,"count":3}]}`.
-Keep previous month entries for historical reporting. The EOD start is the Sunday
-starting the first period in that workbook. A missing source shows as unverified.
+To change workbooks, paste the Google Sheets link under **Admin → Module links**
+and save. The deck reads the month and year from the banking title (for example,
+**January 2027 Banking Sheet**) and the periods from the EOD store tabs and title
+(for example, **2027 EOD P1–P3**). For a yearless EOD title it uses the nearest
+matching sales periods at the time the link is first saved. Include the sales
+year when loading an older workbook. The save confirms the dates it connected.
+A future link can be saved early. Replacing a workbook for the same month or
+period updates that date range, and earlier ranges retain their sources.
+Use the usual store initials layout and share the workbook with the script's
+Google account. New workbooks must have an owner or editor in common with
+the Ops Deck log or a trusted workbook of the same type. A failed validation
+leaves the previously saved links in place.
 
 Opening, closing and workshop each write a row to a Google Form response sheet.
 That row is the real record; a tick is a convenience copy. Save those three response

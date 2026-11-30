@@ -6,7 +6,7 @@
  *
  * Bump CACHE when you deploy and want tablets to pick the new file up immediately.
  */
-const CACHE = 'ops-deck-2026-11-30-daily-checks';
+const CACHE = 'ops-deck-2026-11-30-workbook-links';
 const SHELL = [
   './',
   './index.html',

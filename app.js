@@ -15,7 +15,7 @@
    employee never has to pick their store twice.
    ===================================================================== */
 
-const BUILD = "2026-11-30-daily-checks";
+const BUILD = "2026-11-30-workbook-links";
 
 const CONFIG = {
   // Set to false to let anyone straight in without a code.
@@ -635,13 +635,19 @@ async function loadSettings(){
 }
 
 async function saveSettings(map){
-  // A key that has gone back to its built-in is sent as "" so the shared log drops it,
-  // rather than quietly keeping a stale value alive.
-  const payload = Object.assign({}, map);
-  Object.keys(SETTINGS).forEach(k => { if(!(k in payload)) payload[k] = ""; });
-  cacheSettings(map);
-  if(active) render();
-  if(!syncOn()) return "local";
+  const payload = {};
+  for(const key of new Set([...Object.keys(SETTINGS), ...Object.keys(map)])){
+    const value = map[key] || "";
+    if(value !== (SETTINGS[key] || "")) payload[key] = value;
+  }
+  const workbookChanged = ["link.banking","link.eod"].some(key => key in payload);
+  const local = status => {
+    if(workbookChanged) return {error:"The shared log must be online to confirm a workbook change. Keep this page open and save again."};
+    cacheSettings(map);
+    if(active) render();
+    return {status};
+  };
+  if(!syncOn()) return local("local");
   try{
     const r = await fetch(CONFIG.sync.url, {
       method: "POST",
@@ -649,8 +655,15 @@ async function saveSettings(map){
       body: JSON.stringify({ kind: "settings", settings: payload, by: getWho() || "admin" })
     });
     if(!r.ok) throw new Error("http " + r.status);
-    return "live";
-  }catch(e){ return "offline"; }
+    const result = await r.json();
+    if(!result.ok) return {error:String(result.error || "The shared log could not save these settings.")};
+    if(workbookChanged && !Array.isArray(result.workbookUpdates)) {
+      return {error:"The shared log hasn't confirmed the initials checks yet. Refresh the deck and save again."};
+    }
+    cacheSettings(result.settings || map);
+    if(active) render();
+    return {status:"live", updates:result.workbookUpdates || []};
+  }catch(e){ return local("offline"); }
 }
 
 function buildGate(){
@@ -3070,6 +3083,8 @@ async function renderAdmin(){
     urlRow("link." + m.key, m.title,
       m.key === "schedule"
         ? "Also the workbook the deck reads the schedule out of, so a new period appears on its own."
+        : m.key === "banking" ? "Saving this link connects both banking checks to the month and year in the workbook title."
+        : m.key === "eod" ? "Saving this link connects EOD checks to the workbook’s sales periods. Include the sales year in the title for historical workbooks."
         : m.desc,
       { fallback: builtInLink(m.key), rotates: ROTATES[m.key] });
   });
@@ -3164,7 +3179,10 @@ async function renderAdmin(){
     const map = {};
     let bad = "";
     Object.keys(inputs).forEach(k => {
-      const v = inputs[k].value.trim();
+      let v = inputs[k].value.trim();
+      if(k === "link.banking" || k === "link.eod"){
+        map[k] = v = v || builtInLink(k.slice(5));
+      }
       if(!v) return;
       if(k !== "nudge.to" && !/^https?:\/\//i.test(v)) bad = bad || k;
       if(k.indexOf("link.") === 0 && v === builtInLink(k.slice(5))) return;   // unchanged
@@ -3176,11 +3194,12 @@ async function renderAdmin(){
     save.disabled = true; note.textContent = "Saving…";
     const res = await saveSettings(map);
     save.disabled = false;
-    if(res === "live"){
-      adminNote = "Saved. Every store picks this up on their next load.";
+    if(res.error){ note.textContent = res.error.replace(/^Error:\s*/, ""); say(note.textContent); return; }
+    if(res.status === "live"){
+      adminNote = ["Saved for all stores.", ...res.updates].join(" ");
       say("Saved for all stores.");
       loadSchedule(); loadPace();
-    } else if(res === "offline"){
+    } else if(res.status === "offline"){
       adminNote = "Saved on this device only — the shared log didn't answer.";
       say("Saved here, but other stores didn't get it.");
     } else {

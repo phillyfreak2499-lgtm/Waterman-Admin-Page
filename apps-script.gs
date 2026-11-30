@@ -201,15 +201,25 @@ function pilotStores_() {
 
 /** Latest row per key wins, so the sheet doubles as a change history. */
 function settings_() {
+  return workbookSettings_().settings;
+}
+
+function workbookSettings_() {
   var rows = settingsSheet_().getDataRange().getValues();
-  var out = {};
+  var state = {settings:{}, banking:{}, eod:{}, known:{banking:Object.create(null), eod:Object.create(null)}};
   for (var i = 1; i < rows.length; i++) {
     var k = String(rows[i][1]);
     var v = String(rows[i][2]);
-    if (!k) continue;
-    if (v) out[k] = v; else delete out[k];
+    if (k === '_initials.banking' || k === '_initials.eod') {
+      var kind = k.split('.')[1], source = JSON.parse(v);
+      state.known[kind][source.id] = source;
+      if (kind === 'banking') state.banking[source.month] = source.id;
+      else source.periods.forEach(function(p) { state.eod[p.start] = {id:source.id, n:p.n, plain:source.plain}; });
+    } else if (k) {
+      if (v) state.settings[k] = v; else delete state.settings[k];
+    }
   }
-  return out;
+  return state;
 }
 
 function setting_(key, fallback) {
@@ -220,7 +230,7 @@ function setting_(key, fallback) {
 /** Pull a spreadsheet id out of any Google Sheets URL. */
 function sheetIdFrom_(url) {
   if (!url) return '';
-  var m = String(url).match(/\/spreadsheets\/d\/([a-zA-Z0-9-_]+)/);
+  var m = String(url).match(/\/spreadsheets\/(?:u\/\d+\/)?d\/([\w-]+)/);
   return m ? m[1] : '';
 }
 
@@ -252,13 +262,7 @@ function doPost(e) {
         var links = b.links || {};
         Object.keys(links).forEach(function (k) { map['link.' + k] = links[k]; });
       }
-      var sh = settingsSheet_();
-      var now = new Date();
-      Object.keys(map).forEach(function (k) {
-        sh.appendRow([now, String(k), String(map[k] === null ? '' : map[k]), String(b.by || '')]);
-      });
-      cacheBust_();
-      return json_({ ok: true, settings: settings_() });
+      return json_(saveWorkbookSettings_(map, b.by));
     }
 
     /* A shift leaving a note for whoever opens next. One per store per date; the
@@ -910,9 +914,143 @@ function sendNudge_(which, tasks) {
   MailApp.sendEmail(to, subject, body);
 }
 
-/* INITIALS_SOURCES is set privately in Apps Script project properties. Banking
-   keys are YYYY-MM. Each EOD entry has an id, firstPeriod, count and Sunday
-   start (YYYY-MM-DD). Only these workbooks can be queried by the public deck. */
+// Bank titles identify a calendar month. Period 1 of sales year 2026 began
+// December 21, 2025. Each sales year in the deck has 13 four-week periods.
+function bankMonth_(title) {
+  var months = 'january february march april may june july august september october november december'.split(' ');
+  var words = String(title).toLowerCase().match(/[a-z]+|[0-9]+/g) || [];
+  var years = words.filter(function(w) { return /^20\d\d$/.test(w); });
+  var named = months.filter(function(m) { return words.indexOf(m) >= 0 || words.indexOf(m.slice(0,3)) >= 0; });
+  if (years.length === 1 && named.length === 1) return years[0] + '-' + ('0' + (months.indexOf(named[0])+1)).slice(-2);
+  var iso = String(title).match(/\b(20\d{2})[-_ /](0?[1-9]|1[0-2])\b/);
+  if (years.length === 1 && !named.length && iso) return iso[1] + '-' + ('0'+iso[2]).slice(-2);
+  throw Error('Banking needs a month and year in its workbook title, such as January 2027 Banking Sheet.');
+}
+
+function eodPeriods_(numbers, year, today) {
+  var anchor = Date.UTC(2025,11,21), day = 86400000, when = Date.parse(today);
+  var salesYear = 2026 + Math.floor((when-anchor)/(364*day));
+  var years = year ? [year] : [salesYear-1,salesYear,salesYear+1];
+  var best, distance = Infinity;
+  years.forEach(function(y) {
+    var dates = numbers.map(function(n) {
+      var start = anchor + ((y-2026)*364 + (n-1)*28)*day;
+      return {start:new Date(start).toISOString().slice(0,10), n:n};
+    });
+    var gap = Math.min.apply(null, dates.map(function(p) {
+      var start = Date.parse(p.start);
+      return Math.max(0, start-when, when-start-27*day);
+    }));
+    if (gap < distance) { best = dates; distance = gap; }
+  });
+  return best;
+}
+
+// The shared settings endpoint runs as the deck owner. Only onboard finance
+// templates maintained by the organization or by an existing workbook editor.
+function financeTeamBook_(book, id, kind) {
+  var seed = JSON.parse(PropertiesService.getScriptProperties().getProperty('INITIALS_SOURCES') || '{}');
+  var prior = kind === 'banking' ? Object.keys(seed.banking || {}).map(function(m){return seed.banking[m];})
+                                : (seed.eod || []).map(function(p){return p.id;});
+  if (prior.indexOf(id) >= 0) return true;
+  function emails(sheet) {
+    var users = sheet.getEditors().concat([sheet.getOwner()]);
+    return users.filter(Boolean).map(function(user){return String(user.getEmail() || '').toLowerCase();}).filter(Boolean);
+  }
+  var team = emails(ss_()), people = emails(book);
+  function common() { return people.some(function(email){return team.indexOf(email) >= 0;}); }
+  if (common()) return true;
+  return prior.some(function(anchor){
+    try { team = emails(SpreadsheetApp.openById(anchor)); return common(); }
+    catch (err) { return false; }
+  });
+}
+
+function inspectInitialsBook_(kind, id, today) {
+  var book;
+  try { book = SpreadsheetApp.openById(id); }
+  catch (err) { throw Error('The Ops Deck cannot open the ' + kind.toUpperCase() + ' workbook. Check its link and Google sharing, then save again.'); }
+  if (!financeTeamBook_(book,id,kind)) throw Error('The new workbook must have an owner or editor in common with the Ops Deck log or an existing finance template. Check Google sharing and save again.');
+  var title = book.getName(), groups = {}, plain = false;
+  var isBank = kind === 'banking';
+  var month = isBank ? bankMonth_(title) : '';
+  var legacy = title.match(/\b(1[0-3]|[1-9])\s+(\d{2})\s+EOD\b/i);
+  var label = title.match(/\b(?:P(?:eriod)?\s*)(1[0-3]|[1-9])\b(?:\s*[-–—]\s*(?:P(?:eriod)?\s*)?(1[0-3]|[1-9])\b)?/i);
+  var start = label ? +label[1] : legacy ? +legacy[1] : 0;
+  var end = label && label[2] ? +label[2] : start;
+  if (!isBank && end < start) throw Error('Use an EOD workbook covering periods in one sales year.');
+  var sheets = book.getSheets(), hasNumbered = sheets.some(function(sh) { return /^P\d+\s+/i.test(sh.getName()); });
+  plain = !isBank && !hasNumbered;
+  if (plain && (!start || start !== end)) throw Error('Name the sales period in the EOD workbook title or use period-labeled store tabs.');
+  sheets.forEach(function(sh){
+    var name = sh.getName(), period = 0;
+    if (!isBank) {
+      var match = name.match(/^P(1[0-3]|[1-9])\s+(.+)$/i);
+      if (!plain && !match) return;
+      period = plain ? start : +match[1];
+      if (start && (period < start || period > end)) return;
+      if (match) name = match[2];
+    }
+    var store = canonStore_(name);
+    if (STORES.indexOf(store) < 0) return;
+    var group = groups[period] || (groups[period] = {});
+    if (group[store]) throw Error('Two workbook tabs match the same store. Check the tab names and save again.');
+    group[store] = sh;
+  });
+  var numbers = Object.keys(groups).map(Number).sort(function(a,b){return a-b;});
+  if (!numbers.length || (!isBank && start && numbers.length !== end-start+1)) {
+    throw Error('The ' + kind.toUpperCase() + ' workbook is missing the expected store tabs. Check the link and period labels.');
+  }
+  numbers.forEach(function(n) {
+    var group = groups[n], sample = group[Object.keys(group)[0]];
+    var rows = sample.getRange(isBank ? 'A4:B5' : 'A6:B7').getDisplayValues();
+    var parsed = initialsRows_(rows, isBank ? 'bank' : 'eod');
+    if (!parsed || !parsed[1]) throw Error('The ' + kind.toUpperCase() + ' workbook needs the usual dated Initials column on its store tabs.');
+  });
+  if (isBank) return {id:id, month:month};
+  var year = title.match(/\b(20\d\d)\b/);
+  return {id:id, periods:eodPeriods_(numbers, year ? +year[1] : legacy ? 2000+(+legacy[2]) : 0, today), plain:plain};
+}
+
+function saveWorkbookSettings_(map, by) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    var now = new Date(), today = Utilities.formatDate(now, 'America/Chicago', 'yyyy-MM-dd');
+    var state = workbookSettings_(), rows = [], messages = [];
+    var settings = state.settings;
+    function row(k,v) { rows.push([now,k,v,String(by || '').replace(/^=/,"'=")]); }
+    Object.keys(map).forEach(function(k) {
+      if (!/^[a-zA-Z][\w.-]*$/.test(k) || ['constructor','prototype'].indexOf(k)>=0) throw Error('Invalid settings key.');
+      var value = String(map[k] == null ? '' : map[k]).trim();
+      if (k === 'link.banking' || k === 'link.eod') {
+        var kind = k.slice(5);
+        var link = value.match(/^https:\/\/docs\.google\.com\/spreadsheets\/(?:u\/\d+\/)?d\/([\w-]+)(?:[/?#]|$)/i);
+        if (!link) throw Error('Paste a Google Sheets workbook link for ' + kind.toUpperCase() + ' before saving.');
+        var id = link[1], known = state.known[kind][id];
+        if (!known || sheetIdFrom_(settings[k]) !== id) {
+          var source = known || inspectInitialsBook_(kind,id,today);
+          row('_initials.' + kind, JSON.stringify(source));
+          messages.push(kind === 'banking' ? 'Banking checks use ' + source.month + '.' :
+            'EOD checks use ' + source.periods.map(function(p){return 'P' + p.n + ' (' + p.start + ')';}).join(', ') + '.');
+        }
+      }
+      if (value === (settings[k] || '')) return;
+      row(k,value.replace(/^=/,"'="));
+      if (value) settings[k]=value; else delete settings[k];
+    });
+    if (rows.length) {
+      var sh = settingsSheet_();
+      sh.getRange(sh.getLastRow()+1,1,rows.length,4).setValues(rows);
+      SpreadsheetApp.flush();
+      cacheBust_();
+    }
+    return {ok:true, settings:settings, workbookUpdates:messages};
+  } finally { lock.releaseLock(); }
+}
+
+// The existing script property supplies historical workbooks from before
+// Admin tracked them. Each subsequent saved link overrides only its own dates.
 function readInitials_(from, to, store) {
   var data = {ok:true, days:{}, coverage:{}};
   var valid = /^\d{4}-\d{2}-\d{2}$/;
@@ -920,10 +1058,11 @@ function readInitials_(from, to, store) {
       Date.parse(to) - Date.parse(from) > 31 * 86400000) return {ok:false, error:'Invalid date range'};
   if (store && STORES.indexOf(store) < 0) return {ok:false, error:'Unknown store'};
   var sources = JSON.parse(PropertiesService.getScriptProperties().getProperty('INITIALS_SOURCES') || '{}');
+  var saved = workbookSettings_();
   var today = Utilities.formatDate(new Date(), 'America/Chicago', 'yyyy-MM-dd');
   var books = {}, pages = {};
-  function page(id, kind, period) {
-    var key = ['initials-v1', id, kind, period, store || 'all'].join(':');
+  function page(id, kind, period, plain) {
+    var key = ['initials-v2', id, kind, period, plain ? 'plain' : 'numbered', store || 'all'].join(':');
     if (pages[key]) return pages[key];
     var hit = cacheGet_(key);
     if (hit) return pages[key] = hit;
@@ -932,7 +1071,7 @@ function readInitials_(from, to, store) {
       var book = books[id] || (books[id] = SpreadsheetApp.openById(id));
       book.getSheets().forEach(function(sh) {
         var name = sh.getName(), location;
-        if (kind === 'bank') location = canonStore_(name);
+        if (kind === 'bank' || plain) location = canonStore_(name);
         else {
           var m = name.match(/^P(\d+)\s+(.+)$/i);
           if (!m || Number(m[1]) !== period) return;
@@ -952,9 +1091,15 @@ function readInitials_(from, to, store) {
     if (weekday === 0) continue;
     data.days[iso] = {};
     data.coverage[iso] = {};
-    var bankId = (sources.banking || {})[iso.slice(0,7)];
+    var month = iso.slice(0,7);
+    var bankId = saved.banking[month] || (sources.banking || {})[month];
     if (bankId) addInitialsDay_(data, iso, page(bankId,'bank',0), Number(iso.slice(-2)), ['bankAM','bankPM']);
-    (sources.eod || []).forEach(function(source) {
+    var periodDay = ((Date.parse(iso) - Date.UTC(2025,11,21)) / 86400000 % 28 + 28) % 28;
+    var start = new Date(Date.parse(iso)-periodDay*86400000).toISOString().slice(0,10);
+    var selected = saved.eod[start];
+    if (selected) {
+      addInitialsDay_(data, iso, page(selected.id,'eod',selected.n,selected.plain), periodDay, ['eod']);
+    } else (sources.eod || []).forEach(function(source) {
       var offset = (Date.parse(iso) - Date.parse(source.start)) / 86400000;
       if (offset < 0 || offset >= source.count * 28) return;
       var period = source.firstPeriod + Math.floor(offset / 28);
@@ -966,8 +1111,9 @@ function readInitials_(from, to, store) {
 
 function initialsRows_(values, kind) {
   var header = String(values[0][0]).trim().replace(/:$/, '').toLowerCase();
-  if (String(values[0][1]).trim().toLowerCase() !== 'initials' ||
-      header !== (kind === 'bank' ? 'date' : 'day')) return null;
+  if (String(values[0][1]).trim().toLowerCase() !== 'initials') return null;
+  if (kind === 'bank' ? header !== 'date' && !(header === '' && Number((values[1] || [])[0]) === 1)
+                      : header !== 'day' && header !== 'date') return null;
   var out = {};
   var weekdays = ['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
   for (var i = 1; i < values.length; i++) {
