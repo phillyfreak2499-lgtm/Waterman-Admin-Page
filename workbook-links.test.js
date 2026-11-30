@@ -53,6 +53,12 @@ test('Admin save switches only the covered month or periods and preserves earlie
   assert.equal(writes(),1);
   assert.equal(save({'link.eod':url('one')}).ok,true);
   assert.equal(save({'link.eod':url('next'),'link.banking':url('revised')}).ok,true);
+  const todayLinks = ()=>s.doGet({parameter:{settings:'1'}}).dailyLinks;
+  assert.equal(s.sheetIdFrom_(todayLinks().banking),'old');
+  assert.equal(s.sheetIdFrom_(todayLinks().eod),'one');
+  s.Utilities.formatDate=()=> '2026-12-21';
+  assert.equal(s.sheetIdFrom_(todayLinks().banking),'revised');
+  assert.equal(s.sheetIdFrom_(todayLinks().eod),'next');
   s.Utilities.formatDate=()=> '2027-02-15';
   const day = date=>s.readInitials_(date,date,'').days[date];
   assert.equal(day('2026-11-21')['Fort Worth - Hulen'].bankAM.by,'KB');

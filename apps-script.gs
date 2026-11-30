@@ -323,7 +323,7 @@ function doGet(e) {
   try {
     var pr = (e && e.parameter) || {};
 
-    if (pr.settings) return json_({ ok: true, settings: settings_() });
+    if (pr.settings) return json_(deckSettings_());
 
     if (pr.links) {
       var s = settings_(), links = {};
@@ -617,7 +617,7 @@ function readPace_() {
 function readForms_(from, to, checklistsOnly) {
   var map = { opening: 'resp.opening', closing: 'resp.closing', workshop: 'resp.workshop' };
   if (checklistsOnly) delete map.workshop;
-  var cacheKey = 'forms-v2:' + (checklistsOnly ? 'daily' : 'all') + ':' + from + ':' + to;
+  var cacheKey = 'forms-v3:' + (checklistsOnly ? 'daily' : 'all') + ':' + from + ':' + to;
   var cached = cacheGet_(cacheKey);
   if (cached) return cached;
   var settings = settings_();
@@ -628,7 +628,7 @@ function readForms_(from, to, checklistsOnly) {
     if (!url) return;
     try {
       var rows = url.indexOf('/forms/') >= 0
-        ? fromForm_(url)          // read the form itself — no linked sheet needed
+        ? fromForm_(url, task !== 'workshop')
         : fromSheet_(url, task !== 'workshop');
       if (!rows.length) { used.push(task); return; }
       used.push(task);
@@ -659,7 +659,7 @@ function readForms_(from, to, checklistsOnly) {
 }
 
 /** A Google Form read straight from its edit URL. */
-function fromForm_(url) {
+function fromForm_(url, daily) {
   var form = FormApp.openByUrl(url);
   var items = form.getItems();
   var storeIds = {}, nameIds = {}, dateIds = {};
@@ -681,7 +681,8 @@ function fromForm_(url) {
       else if (dateIds[id]) stated = String(v);
     });
     return {
-      date: stated && stated.match(/^\d{4}-\d{2}-\d{2}$/) ? stated : isoDate_(ts),
+      date: daily ? checklistBusinessDate_(stated, ts) :
+        (stated && stated.match(/^\d{4}-\d{2}-\d{2}$/) ? stated : isoDate_(ts)),
       store: canonStore_(store),
       by: by,
       at: ts.toISOString()
@@ -714,10 +715,8 @@ function fromSheet_(url, daily) {
     if (!stamp || isNaN(when.getTime())) continue;
     var stated = cDate >= 0 ? rows[r][cDate] : '';
     var businessDate = stated instanceof Date ? Utilities.formatDate(stated, zone, 'yyyy-MM-dd') : String(stated).trim();
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(businessDate)) {
-      if (daily) continue;
-      businessDate = isoDate_(when);
-    }
+    if (daily) businessDate = checklistBusinessDate_(businessDate, when);
+    else if (!/^\d{4}-\d{2}-\d{2}$/.test(businessDate)) businessDate = isoDate_(when);
     out.push({
       date: businessDate,
       store: canonStore_(rows[r][cStore]),
@@ -726,6 +725,17 @@ function fromSheet_(url, daily) {
     });
   }
   return out;
+}
+
+function checklistBusinessDate_(stated, timestamp) {
+  var iso = String(stated || '').trim();
+  var us = iso.match(/^(\d{1,2})\/(\d{1,2})\/(20\d{2})$/);
+  if (us) iso = us[3] + '-' + ('0' + us[1]).slice(-2) + '-' + ('0' + us[2]).slice(-2);
+  if (/^20\d{2}-\d{2}-\d{2}$/.test(iso)) {
+    var parsed = new Date(iso + 'T12:00:00Z');
+    if (!isNaN(parsed.getTime()) && parsed.toISOString().slice(0,10) === iso) return iso;
+  }
+  return Utilities.formatDate(timestamp, 'America/Chicago', 'yyyy-MM-dd');
 }
 
 // ---------------------------------------------------------------- nudges
@@ -1060,6 +1070,7 @@ function readInitials_(from, to, store) {
   var sources = JSON.parse(PropertiesService.getScriptProperties().getProperty('INITIALS_SOURCES') || '{}');
   var saved = workbookSettings_();
   var today = Utilities.formatDate(new Date(), 'America/Chicago', 'yyyy-MM-dd');
+  if (from <= today && today <= to) data.dailyLinks = dailyWorkbookLinks_(today,saved,sources);
   var books = {}, pages = {};
   function page(id, kind, period, plain) {
     var key = ['initials-v2', id, kind, period, plain ? 'plain' : 'numbered', store || 'all'].join(':');
@@ -1091,22 +1102,47 @@ function readInitials_(from, to, store) {
     if (weekday === 0) continue;
     data.days[iso] = {};
     data.coverage[iso] = {};
-    var month = iso.slice(0,7);
-    var bankId = saved.banking[month] || (sources.banking || {})[month];
+    var selection = datedWorkbooks_(iso,saved,sources);
+    var bankId = selection.banking;
     if (bankId) addInitialsDay_(data, iso, page(bankId,'bank',0), Number(iso.slice(-2)), ['bankAM','bankPM']);
-    var periodDay = ((Date.parse(iso) - Date.UTC(2025,11,21)) / 86400000 % 28 + 28) % 28;
-    var start = new Date(Date.parse(iso)-periodDay*86400000).toISOString().slice(0,10);
-    var selected = saved.eod[start];
+    var selected = selection.eod;
     if (selected) {
-      addInitialsDay_(data, iso, page(selected.id,'eod',selected.n,selected.plain), periodDay, ['eod']);
-    } else (sources.eod || []).forEach(function(source) {
-      var offset = (Date.parse(iso) - Date.parse(source.start)) / 86400000;
-      if (offset < 0 || offset >= source.count * 28) return;
-      var period = source.firstPeriod + Math.floor(offset / 28);
-      addInitialsDay_(data, iso, page(source.id,'eod',period), offset % 28, ['eod']);
-    });
+      addInitialsDay_(data, iso, page(selected.id,'eod',selected.n,selected.plain), selection.day, ['eod']);
+    }
   }
   return data;
+}
+
+function datedWorkbooks_(iso, saved, legacy) {
+  var month = iso.slice(0,7), ms = Date.parse(iso);
+  var day = ((ms-Date.UTC(2025,11,21))/86400000 % 28+28) % 28;
+  var start = new Date(ms-day*86400000).toISOString().slice(0,10);
+  var eod = saved.eod[start];
+  if (!eod) (legacy.eod || []).forEach(function(source) {
+    var offset = (ms-Date.parse(source.start))/86400000;
+    if (offset >= 0 && offset < source.count*28) {
+      eod = {id:source.id,n:source.firstPeriod+Math.floor(offset/28)};
+      day = offset % 28;
+    }
+  });
+  return {banking:saved.banking[month] || (legacy.banking || {})[month],eod:eod,day:day};
+}
+
+function dailyWorkbookLinks_(date, saved, legacy) {
+  var selected = datedWorkbooks_(date,saved,legacy);
+  function url(key,id) {
+    if (!id) return '';
+    var configured = saved.settings['link.'+key];
+    return sheetIdFrom_(configured) === id ? configured : 'https://docs.google.com/spreadsheets/d/'+id+'/edit';
+  }
+  return {date:date,banking:url('banking',selected.banking),eod:url('eod',selected.eod && selected.eod.id)};
+}
+
+function deckSettings_() {
+  var saved = workbookSettings_();
+  var legacy = JSON.parse(PropertiesService.getScriptProperties().getProperty('INITIALS_SOURCES') || '{}');
+  var today = Utilities.formatDate(new Date(),'America/Chicago','yyyy-MM-dd');
+  return {ok:true,settings:saved.settings,dailyLinks:dailyWorkbookLinks_(today,saved,legacy)};
 }
 
 function initialsRows_(values, kind) {

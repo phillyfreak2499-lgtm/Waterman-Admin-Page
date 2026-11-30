@@ -15,7 +15,7 @@
    employee never has to pick their store twice.
    ===================================================================== */
 
-const BUILD = "2026-11-30-workbook-links";
+const BUILD = "2026-11-30-daily-sources";
 
 const CONFIG = {
   // Set to false to let anyone straight in without a code.
@@ -434,6 +434,7 @@ async function refreshStoreChecklists(){
   const records = data && data.days[date] && data.days[date][store];
   checklistSnapshot = {key:dayKey(), tasks:data ? data.tasks : [], coverage:initials?.coverage,
     records:Object.assign({}, records, initials?.days[date]?.[store])};
+  if(cacheDailyLinks(initials?.dailyLinks)){ render(); return; }
   DAILY_AUTO.forEach(paintTask);
   renderBrief();
   tick();
@@ -590,6 +591,15 @@ function pushTick(taskId, action){
 const LINKS_KEY = "wg-ops-settings";
 let SETTINGS = {};
 try{ SETTINGS = JSON.parse(localStorage.getItem(LINKS_KEY) || "{}"); }catch(e){}
+let dailyLinks;
+try{ dailyLinks = JSON.parse(localStorage.getItem("wg-ops-daily-links")); }catch(e){}
+function cacheDailyLinks(value){
+  if(!value || value.date !== todayISO() || (dailyLinks?.date === value.date &&
+      dailyLinks.banking === value.banking && dailyLinks.eod === value.eod)) return false;
+  dailyLinks = value;
+  try{localStorage.setItem("wg-ops-daily-links",JSON.stringify(value));}catch(e){}
+  return true;
+}
 
 function cacheSettings(o){
   SETTINGS = o || {};
@@ -611,6 +621,7 @@ const LINK_OVERRIDES = new Proxy({}, { get: (_, k) => SETTINGS["link." + String(
                                        getOwnPropertyDescriptor: () => ({enumerable:true, configurable:true}) });
 
 function linkFor(key){
+  if(syncOn() && (key === "banking" || key === "eod")) return dailyLinks?.date === todayISO() ? dailyLinks[key] || "" : "";
   if(LINK_OVERRIDES[key]) return LINK_OVERRIDES[key];
   const m = CONFIG.modules[key] || {};
   if(active && m.byStore && m.byStore[active.name]) return m.byStore[active.name];
@@ -628,6 +639,7 @@ async function loadSettings(){
     const r = await fetch(CONFIG.sync.url + sep + "settings=1");
     if(!r.ok) throw new Error("http " + r.status);
     const j = await r.json();
+    cacheDailyLinks(j.dailyLinks);
     cacheSettings(j.settings || {});
     if(active) render();
     return "live";
@@ -818,7 +830,9 @@ function tileFor(m, href = m.internal ? "" : linkFor(m.key)){
       : embeds ? () => openViewer(m.title, href, (mine[0] || {}).id)
       : () => say(m.title + " isn't linked yet — send Zach the Google Form or Sheet link."));
   }
-  const goLabel = m.internal ? "View schedule →"
+  const dated = m.key === "banking" || m.key === "eod";
+  const goLabel = dated && !href && syncOn() ? (dailyLinks?.date === todayISO() ? "No workbook for today" : "Checking today’s workbook…")
+    : m.internal ? "View schedule →"
     : !href ? "Link not set yet"
     : embeds ? "Open here →" : "Open →";
   main.innerHTML =

@@ -65,6 +65,20 @@ test("only submissions count for checklists, and failed reads remain unknown", (
   assert.equal(ctx.checklistLabel("opening","2000-01-01",null,true), "Missing");
 });
 
+test("a missing or malformed checklist date uses the actual Chicago submission day", () => {
+  const s = vm.createContext({Date, Utilities:{formatDate(d, zone){
+    assert.equal(zone, "America/Chicago");
+    return Nightly.chicagoISO(d);
+  }}});
+  vm.runInContext(backend,s);
+  const stamp = new Date("2026-11-28T02:49:00Z");
+  for(const invalid of ["", "11/16/0026", "0026-11-16", "2026-02-31"]){
+    assert.equal(s.checklistBusinessDate_(invalid,stamp), "2026-11-27");
+  }
+  assert.equal(s.checklistBusinessDate_("2026-11-25",stamp), "2026-11-25");
+  assert.equal(s.checklistBusinessDate_("11/25/2026",stamp), "2026-11-25");
+});
+
 test("dated initials credit both banking tasks, and only the correct EOD weekday", () => {
   const s = vm.createContext({Date});
   vm.runInContext(backend,s);
