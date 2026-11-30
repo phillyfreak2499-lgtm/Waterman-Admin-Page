@@ -342,6 +342,7 @@ function doGet(e) {
       return json_(pace);
     }
     if (pr.forms)    return json_(readForms_(pr.from || '', pr.to || '', pr.forms === 'daily'));
+    if (pr.initials) return json_(readInitials_(pr.from || '', pr.to || '', pr.store || ''));
     if (pr.notes)    return json_(readNotes_(pr.store || '', pr.from || '', pr.to || ''));
     if (pr.tasks)    return json_(readTasks_());
 
@@ -861,44 +862,30 @@ function sendNudge_(which, tasks) {
   if (day.getDay() === 0) return;                    // stores are shut on Sunday
   var iso = isoDate_(day);
 
-  var rows = rowsInRange_(iso, iso);
-  var have = {};
-  for (var i = 0; i < rows.length; i++) {
-    var st = canonStore_(rows[i][2]), tk = String(rows[i][3]);
-    if (tk === 'opening' || tk === 'closing') continue;
-    if (!have[st]) have[st] = {};
-    if (String(rows[i][6]) === 'clear') delete have[st][tk];
-    else have[st][tk] = rows[i][0];                  // keep the time it landed
-  }
-
   var stores = pilotStores_();
   var done = [], missing = [], unverified = [];
   var dailyTask = which === 'morning' ? 'opening' : 'closing';
   var forms = readForms_(iso, iso, true);
   var readable = forms.tasks.indexOf(dailyTask) >= 0;
   var formDay = forms.days[iso] || {};
+  var initials = readInitials_(iso, iso, '');
+  var sheetDay = initials.days[iso] || {}, coverage = initials.coverage[iso] || {};
 
   stores.forEach(function (s) {
     var form = (formDay[s] || {})[dailyTask];
-    if (form) {
-      if (!have[s]) have[s] = {};
-      have[s][dailyTask] = new Date(form.at);
-    }
-    var gaps = tasks.filter(function (t) { return (t !== dailyTask || readable) && !(have[s] && have[s][t]); });
-    if (!readable) unverified.push(s + ' — ' + dailyTask);
-    var formNote = form ? ' (' + dailyTask + ' ' + form.status + ')' : '';
-    if (!gaps.length) {
-      if (!readable) return;
-      var times = tasks.map(function (t) {
-        var when = have[s][t];
-        return (when instanceof Date)
-          ? Utilities.formatDate(when, Session.getScriptTimeZone(), 'h:mm a')
-          : '';
-      }).filter(String);
-      done.push(s + (times.length ? ' — ' + times.join(', ') : '') + formNote);
-    } else {
-      missing.push(s + ' — still open: ' + gaps.join(', ') + formNote);
-    }
+    var gaps = [], unknown = [], details = [];
+    tasks.forEach(function(t){
+      var verified = t === dailyTask ? readable : (coverage[s] || {})[t];
+      var entry = t === dailyTask ? form : (sheetDay[s] || {})[t];
+      if (verified === 'closed') return;
+      if (!verified) unknown.push(t);
+      else if (!entry) gaps.push(t);
+      else details.push(t + ' ' + (entry.at ?
+        Utilities.formatDate(new Date(entry.at),'America/Chicago','h:mm a') + ' CT ' + entry.status : entry.by));
+    });
+    if (unknown.length) unverified.push(s + ' — ' + unknown.join(', '));
+    if (gaps.length) missing.push(s + ' — still open: ' + gaps.join(', '));
+    else if (!unknown.length) done.push(s + ' — ' + details.join(', '));
   });
 
   var label = which === 'morning' ? 'Morning check' : 'Evening check';
@@ -918,7 +905,95 @@ function sendNudge_(which, tasks) {
     body += 'Nothing outstanding.\n\n';
   }
   if (unverified.length) body += 'UNABLE TO VERIFY\n' + unverified.join('\n') + '\n';
-  body += 'Checklist times come from Google Form submissions. Banking and EOD use store checkmarks.\n';
+  body += 'Checklist times come from Google Forms. Banking and EOD use the dated initials in their workbooks.\n';
 
   MailApp.sendEmail(to, subject, body);
+}
+
+/* INITIALS_SOURCES is set privately in Apps Script project properties. Banking
+   keys are YYYY-MM. Each EOD entry has an id, firstPeriod, count and Sunday
+   start (YYYY-MM-DD). Only these workbooks can be queried by the public deck. */
+function readInitials_(from, to, store) {
+  var data = {ok:true, days:{}, coverage:{}};
+  var valid = /^\d{4}-\d{2}-\d{2}$/;
+  if (!valid.test(from) || !valid.test(to) || from > to ||
+      Date.parse(to) - Date.parse(from) > 31 * 86400000) return {ok:false, error:'Invalid date range'};
+  if (store && STORES.indexOf(store) < 0) return {ok:false, error:'Unknown store'};
+  var sources = JSON.parse(PropertiesService.getScriptProperties().getProperty('INITIALS_SOURCES') || '{}');
+  var today = Utilities.formatDate(new Date(), 'America/Chicago', 'yyyy-MM-dd');
+  var books = {}, pages = {};
+  function page(id, kind, period) {
+    var key = ['initials-v1', id, kind, period, store || 'all'].join(':');
+    if (pages[key]) return pages[key];
+    var hit = cacheGet_(key);
+    if (hit) return pages[key] = hit;
+    var result = {};
+    try {
+      var book = books[id] || (books[id] = SpreadsheetApp.openById(id));
+      book.getSheets().forEach(function(sh) {
+        var name = sh.getName(), location;
+        if (kind === 'bank') location = canonStore_(name);
+        else {
+          var m = name.match(/^P(\d+)\s+(.+)$/i);
+          if (!m || Number(m[1]) !== period) return;
+          location = canonStore_(m[2]);
+        }
+        if (STORES.indexOf(location) < 0 || (store && location !== store)) return;
+        var values = sh.getRange(kind === 'bank' ? 'A4:B35' : 'A6:B34').getDisplayValues();
+        var parsed = initialsRows_(values, kind);
+        if (parsed) result[location] = parsed;
+      });
+      cachePut_(key, result, 45);
+    } catch(err) { console.warn('Initials workbook read failed: ' + kind); }
+    return pages[key] = result;
+  }
+  for (var iso = from; iso <= to && iso <= today; iso = nextDay_(iso)) {
+    var weekday = new Date(iso + 'T12:00:00Z').getUTCDay();
+    if (weekday === 0) continue;
+    data.days[iso] = {};
+    data.coverage[iso] = {};
+    var bankId = (sources.banking || {})[iso.slice(0,7)];
+    if (bankId) addInitialsDay_(data, iso, page(bankId,'bank',0), Number(iso.slice(-2)), ['bankAM','bankPM']);
+    (sources.eod || []).forEach(function(source) {
+      var offset = (Date.parse(iso) - Date.parse(source.start)) / 86400000;
+      if (offset < 0 || offset >= source.count * 28) return;
+      var period = source.firstPeriod + Math.floor(offset / 28);
+      addInitialsDay_(data, iso, page(source.id,'eod',period), offset % 28, ['eod']);
+    });
+  }
+  return data;
+}
+
+function initialsRows_(values, kind) {
+  var header = String(values[0][0]).trim().replace(/:$/, '').toLowerCase();
+  if (String(values[0][1]).trim().toLowerCase() !== 'initials' ||
+      header !== (kind === 'bank' ? 'date' : 'day')) return null;
+  var out = {};
+  var weekdays = ['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
+  for (var i = 1; i < values.length; i++) {
+    var label = String(values[i][0]).trim();
+    var day = kind === 'bank' ? Number(label) : i;
+    if (kind === 'bank' ? !/^\d{1,2}$/.test(label) || day < 1 || day > 31 :
+        label.toLowerCase() !== String(weekdays[(i-1)%7]).toLowerCase()) continue;
+    var initials = String(values[i][1]).trim();
+    var closed = /^(closed|holiday|thanksgiving|christmas)$/i.test(initials);
+    var groups = initials.toUpperCase().split(/\s*[/,&+\s-]+\s*/);
+    var signed = !closed && !/^(?:N\/?A|NONE|OFF|PTO|SICK|TBD)$/i.test(initials) &&
+      groups.every(function(g){ return /^[A-Z]{1,4}$/.test(g); });
+    out[day] = {by:signed ? initials : '', closed:closed};
+  }
+  return out;
+}
+
+function addInitialsDay_(data, iso, stores, index, tasks) {
+  Object.keys(stores).forEach(function(store){
+    var cell = stores[store][index];
+    if (!cell) return;
+    var coverage = data.coverage[iso][store] || (data.coverage[iso][store] = {});
+    var day = data.days[iso][store] || (data.days[iso][store] = {});
+    tasks.forEach(function(task){
+      coverage[task] = cell.closed ? 'closed' : 'read';
+      if (cell.by) day[task] = {src:'initials', by:cell.by};
+    });
+  });
 }

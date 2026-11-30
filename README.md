@@ -264,11 +264,22 @@ the form viewer closes. Submissions must arrive before 1 p.m. Central for openin
 If a response source is unavailable, the deck shows the verification failure.
 Reminder emails and the company report use the same submission records.
 
+One set of initials in the dated banking row completes both banking checks.
+EOD uses the INITIALS column for the store and period day. Workbook initials
+carry no submission time. Blank, CLOSED, OFF and N/A entries earn no credit.
+The deck rereads the workbooks, so correcting or clearing initials updates the result.
+
+Register replacement workbooks in the bound project's private script property
+`INITIALS_SOURCES`. Its JSON shape is
+`{"banking":{"2026-12":"<workbook ID>"},"eod":[{"id":"<workbook ID>","start":"2026-09-27","firstPeriod":11,"count":3}]}`.
+Keep previous month entries for historical reporting. The EOD start is the Sunday
+starting the first period in that workbook. A missing source shows as unverified.
+
 Opening, closing and workshop each write a row to a Google Form response sheet.
 That row is the real record; a tick is a convenience copy. Save those three response
 sheet URLs on the Admin page and the Company View scores them on actual submissions —
 cells sourced that way carry a small dot and the tooltip says "submitted" rather than
-"ticked". Banking and EOD have no submission trail, so a tick stays the only signal there.
+"ticked". Banking and EOD use dated workbook initials.
 
 ## DM month tab
 

@@ -18,7 +18,7 @@ async function signIn(now, code, periodStart = "2026-11-22", readable = true) {
   let shown = false;
   class Clock extends Date { constructor(...args) { super(...(args.length ? args : [now])); } }
   const context = {
-    Date: Clock, Nightly, active, CHECKLISTS: ["opening", "closing"],
+    Date: Clock, Nightly, active, DAILY_AUTO: ["opening", "closing", "bankAM", "bankPM", "eod"],
     nightlyReady: () => true,
     prettyISO: (iso) => iso,
     localStorage: { getItem: () => null },
@@ -28,6 +28,7 @@ async function signIn(now, code, periodStart = "2026-11-22", readable = true) {
     fetchWithTimeout: async () => ({ok:true, json:async () => ({stores:{}})}),
     readJsonOk: async r => r?.ok ? r.json() : null,
     checklistData: async () => readable ? {ok:true, tasks:["opening","closing"], days:{}} : null,
+    initialsData: async iso => ({coverage:{[iso]:{[active.name]:{bankAM:"read",bankPM:"read",eod:"read"}}},days:{}}),
     canonStores: stores => stores,
     salesPeriodOn: () => ({ start: periodStart, year: 2026, n: 13 }),
     $: (id) => {

@@ -60,7 +60,28 @@ test("only submissions count for checklists, and failed reads remain unknown", (
   const day = ctx.checklistDay({opening:{by:"manual"},closing:{by:"manual"},bankAM:{by:"staff"}}, {closing:{src:"form"}});
   assert.equal(day.opening, undefined);
   assert.equal(day.closing.src, "form");
-  assert.equal(day.bankAM.by, "staff");
+  assert.equal(day.bankAM, undefined);
   assert.equal(ctx.checklistLabel("opening","2000-01-01",null,false), "Unable to verify");
   assert.equal(ctx.checklistLabel("opening","2000-01-01",null,true), "Missing");
+});
+
+test("dated initials credit both banking tasks, and only the correct EOD weekday", () => {
+  const s = vm.createContext({Date});
+  vm.runInContext(backend,s);
+  const bank = s.initialsRows_([["Date: ","Initials"],["1","KB"],["2","BM/BM"],["3","CLOSED"],["4",""],["5","N/A"]],"bank");
+  const eod = s.initialsRows_([["DAY","INITIALS"],["Monday","AB"],["Tuesday","OFF"]],"eod");
+  assert.equal(bank[2].by,"BM/BM");
+  assert.equal(bank[3].closed,true);
+  assert.equal(bank[4].by,"");
+  assert.equal(bank[5].by,"");
+  assert.equal(eod[2].by,"");
+  assert.equal(s.initialsRows_([["DAY","FLOOR LEADER"]],"eod"),null);
+  const iso = "2026-11-02";
+  const data = {days:{[iso]:{}},coverage:{[iso]:{}}};
+  s.addInitialsDay_(data,iso,{Allen:bank},1,["bankAM","bankPM"]);
+  s.addInitialsDay_(data,iso,{Allen:eod},1,["eod"]);
+  assert.equal(data.days[iso].Allen.bankAM.by,"KB");
+  assert.equal(data.days[iso].Allen.bankPM.by,"KB");
+  assert.equal(data.days[iso].Allen.eod.by,"AB");
+  assert.equal(data.days[iso].Allen.bankPM.at,undefined);
 });
