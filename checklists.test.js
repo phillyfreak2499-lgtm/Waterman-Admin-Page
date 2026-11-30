@@ -77,6 +77,7 @@ test("a missing or malformed checklist date uses the actual Chicago submission d
   }
   assert.equal(s.checklistBusinessDate_("2026-11-25",stamp), "2026-11-25");
   assert.equal(s.checklistBusinessDate_("11/25/2026",stamp), "2026-11-25");
+  assert.equal(s.checklistBusinessDate_("2027-11-27",stamp), "2026-11-27");
 });
 
 test("dated initials credit both banking tasks, and only the correct EOD weekday", () => {
@@ -88,6 +89,10 @@ test("dated initials credit both banking tasks, and only the correct EOD weekday
   assert.equal(bank[3].closed,true);
   assert.equal(bank[4].by,"");
   assert.equal(bank[5].by,"");
+  const partial=s.initialsRows_([["Date","Initials"],["1","JM/"],["2","??"],["3","/"]],"bank");
+  assert.equal(partial[1].by,"JM/");
+  assert.equal(partial[2].by,"");
+  assert.equal(partial[3].by,"");
   assert.equal(eod[2].by,"");
   assert.equal(s.initialsRows_([["DAY","FLOOR LEADER"]],"eod"),null);
   const iso = "2026-11-02";

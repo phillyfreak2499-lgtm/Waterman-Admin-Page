@@ -617,7 +617,7 @@ function readPace_() {
 function readForms_(from, to, checklistsOnly) {
   var map = { opening: 'resp.opening', closing: 'resp.closing', workshop: 'resp.workshop' };
   if (checklistsOnly) delete map.workshop;
-  var cacheKey = 'forms-v3:' + (checklistsOnly ? 'daily' : 'all') + ':' + from + ':' + to;
+  var cacheKey = 'forms-v4:' + (checklistsOnly ? 'daily' : 'all') + ':' + from + ':' + to;
   var cached = cacheGet_(cacheKey);
   if (cached) return cached;
   var settings = settings_();
@@ -733,7 +733,14 @@ function checklistBusinessDate_(stated, timestamp) {
   if (us) iso = us[3] + '-' + ('0' + us[1]).slice(-2) + '-' + ('0' + us[2]).slice(-2);
   if (/^20\d{2}-\d{2}-\d{2}$/.test(iso)) {
     var parsed = new Date(iso + 'T12:00:00Z');
-    if (!isNaN(parsed.getTime()) && parsed.toISOString().slice(0,10) === iso) return iso;
+    if (!isNaN(parsed.getTime()) && parsed.toISOString().slice(0,10) === iso) {
+      // Compare local dates only for an apparent future-year typo.
+      if (parsed.getTime() - timestamp.getTime() > 360 * 86400000) {
+        var submitted = Utilities.formatDate(timestamp, 'America/Chicago', 'yyyy-MM-dd');
+        if (+iso.slice(0,4) === +submitted.slice(0,4)+1 && iso.slice(4) === submitted.slice(4)) return submitted;
+      }
+      return iso;
+    }
   }
   return Utilities.formatDate(timestamp, 'America/Chicago', 'yyyy-MM-dd');
 }
@@ -1073,7 +1080,7 @@ function readInitials_(from, to, store) {
   if (from <= today && today <= to) data.dailyLinks = dailyWorkbookLinks_(today,saved,sources);
   var books = {}, pages = {};
   function page(id, kind, period, plain) {
-    var key = ['initials-v2', id, kind, period, plain ? 'plain' : 'numbered', store || 'all'].join(':');
+    var key = ['initials-v3', id, kind, period, plain ? 'plain' : 'numbered', store || 'all'].join(':');
     if (pages[key]) return pages[key];
     var hit = cacheGet_(key);
     if (hit) return pages[key] = hit;
@@ -1159,9 +1166,9 @@ function initialsRows_(values, kind) {
         label.toLowerCase() !== String(weekdays[(i-1)%7]).toLowerCase()) continue;
     var initials = String(values[i][1]).trim();
     var closed = /^(closed|holiday|thanksgiving|christmas)$/i.test(initials);
-    var groups = initials.toUpperCase().split(/\s*[/,&+\s-]+\s*/);
+    var groups = initials.toUpperCase().split(/\s*[/,&+\s-]+\s*/).filter(Boolean);
     var signed = !closed && !/^(?:N\/?A|NONE|OFF|PTO|SICK|TBD)$/i.test(initials) &&
-      groups.every(function(g){ return /^[A-Z]{1,4}$/.test(g); });
+      groups.length > 0 && groups.every(function(g){ return /^[A-Z]{1,4}$/.test(g); });
     out[day] = {by:signed ? initials : '', closed:closed};
   }
   return out;
