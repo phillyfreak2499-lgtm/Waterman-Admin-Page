@@ -25,7 +25,7 @@ async function signIn(now, code, periodStart = "2026-11-22", readable = true) {
     localDayFor: (_name, iso) => { datesRead.push(iso); return {}; },
     syncOn: () => true,
     CONFIG: {sync: {url:"https://example.test/"}},
-    fetchWithTimeout: async () => ({ok:true, json:async () => ({stores:{}})}),
+    fetchWithTimeout: async () => ({ok:true, json:async () => ({ok:true,stores:{}})}),
     readJsonOk: async r => r?.ok ? r.json() : null,
     checklistData: async () => readable ? {ok:true, tasks:["opening","closing"], days:{}} : null,
     initialsData: async iso => ({coverage:{[iso]:{[active.name]:{bankAM:"read",bankPM:"read",eod:"read"}}},days:{}}),

@@ -6,12 +6,12 @@
  *
  * Bump CACHE when you deploy and want tablets to pick the new file up immediately.
  */
-const CACHE = 'ops-deck-2026-11-30-automatic-status';
+const CACHE = 'ops-deck-2026-11-30-store-reminders';
 const SHELL = [
   './',
   './index.html',
-  './nightly.js',
-  './app.js',
+  './nightly.js?v=20261130-reminders',
+  './app.js?v=20261130-reminders',
   './icon-192.png',
   './icon-512.png',
   './icon-maskable-512.png',
@@ -19,7 +19,7 @@ const SHELL = [
 ];
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL.map(path => new Request(path,{cache:'reload'})))).then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', (e) => {

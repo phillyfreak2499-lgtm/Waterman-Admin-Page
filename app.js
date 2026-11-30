@@ -15,7 +15,7 @@
    employee never has to pick their store twice.
    ===================================================================== */
 
-const BUILD = "2026-11-30-automatic-status";
+const BUILD = "2026-11-30-store-reminders";
 
 const CONFIG = {
   // Set to false to let anyone straight in without a code.
@@ -457,7 +457,18 @@ function supplyTickKey(){
   const p = salesPeriodOn(todayISO());
   return p ? ("wg-ops-supply-" + active.name + "-" + p.year + "-" + p.n) : "";
 }
+let supplySnapshot = null;
+let supplyRead = 0;
+const supplyWrites = new Set();
+function supplyCheckLabel(){
+  if(!syncOn()) return "";
+  const key = supplyTickKey();
+  if(supplyWrites.has(key)) return "Saving…";
+  if(supplySnapshot?.key !== key) return "Checking submission…";
+  return supplySnapshot.verified ? "" : "Unable to verify submission";
+}
 function loadSupplyTick(){
+  if(supplySnapshot?.key === supplyTickKey()) return supplySnapshot.record;
   try{ return JSON.parse(localStorage.getItem(supplyTickKey()) || "null"); }catch(e){ return null; }
 }
 function saveSupplyTick(rec){
@@ -467,6 +478,22 @@ function saveSupplyTick(rec){
     if(rec) localStorage.setItem(k, JSON.stringify(rec));
     else localStorage.removeItem(k);
   }catch(e){}
+}
+async function refreshSupplyTick(){
+  if(!active || !syncOn()) return;
+  const key = supplyTickKey(), period = salesPeriodOn(todayISO());
+  if(!period || supplyWrites.has(key)) return;
+  const seq = ++supplyRead;
+  const record = await sharedSupplyOn(active.name, period.start);
+  if(seq !== supplyRead || key !== supplyTickKey() || supplyWrites.has(key)) return;
+  const prior = loadSupplyTick(), label = supplyCheckLabel();
+  supplySnapshot = {key, verified:record !== undefined, record:record === undefined ? prior : record};
+  if(record !== undefined) saveSupplyTick(record);
+  if(label !== supplyCheckLabel() || JSON.stringify(prior) !== JSON.stringify(supplySnapshot.record)){
+    render();
+    if(record || supplyCheckLabel()) closeSupplyAsk();
+    else maybeSupplyPopup();
+  }
 }
 function doneAt(id){
   const rec = loadDone()[id];
@@ -716,6 +743,7 @@ function unlock(s, opts){
   $("app").classList.add("on");
   render();
   refreshStoreChecklists();
+  refreshSupplyTick();
   showHandover();
   try{
     const mine = localNote(s.name, todayISO());
@@ -806,13 +834,15 @@ function tileFor(m, href = m.internal ? "" : linkFor(m.key)){
     b.className = "chk";
     b.dataset.task = "supply";
     const on = !!supplyRec;
+    const checking = supplyCheckLabel();
+    b.disabled = !!checking;
     b.setAttribute("aria-pressed", on ? "true" : "false");
     b.setAttribute("aria-label", "Supply order" + (on ? " — submitted" : " — not submitted yet"));
     b.innerHTML = '<span class="box">' + TICK + '</span><span class="lbl"></span>';
     const when = supplyRec && supplyRec.at ? new Date(supplyRec.at).toLocaleDateString([], {month:"short", day:"numeric"}) : "";
     b.querySelector(".lbl").textContent = on
       ? ("Submitted" + (when ? " · " + when : "") + (supplyRec.by ? " · " + supplyRec.by : ""))
-      : "Mark submitted";
+      : (checking || "Mark submitted");
     b.addEventListener("click", toggleSupply);
     row.appendChild(b);
     wrap.appendChild(row);
@@ -826,6 +856,7 @@ function tileTag(m){
   const due = firstThursdayISO(p.start);
   const today = todayISO();
   if(loadSupplyTick()) return "Submitted";
+  if(supplyCheckLabel()) return supplyCheckLabel();
   if(today > due) return "Was due " + fmtPeriodEnd(due);
   if(today === due) return "Due today";
   return "Due " + fmtPeriodEnd(due);
@@ -976,7 +1007,7 @@ function tick(){
 
   const meet = meetingToday();
   const sInfo = supplyInfo(todayISO());
-  const supplyDue = !!(sInfo && sInfo.url && !loadSupplyTick() && (sInfo.open || sInfo.overdue));
+  const supplyDue = !!(sInfo && sInfo.url && !loadSupplyTick() && !supplyCheckLabel() && (sInfo.open || sInfo.overdue));
   const join = joinMeetBtn(meet);
 
   function add(el){ if(el) acts.appendChild(el); }
@@ -2215,17 +2246,19 @@ async function showHandover(){
    demo socks". It rides the ordinary tick log under the id push:<id>, so it needs no
    separate bookkeeping and lands in the CSV export like everything else. */
 let PUSHED = [];
+let pushedRead = 0;
 
 async function loadPushed(){
+  const seq = ++pushedRead;
   if(!syncOn()){ PUSHED = []; return; }
   try{
     const sep = CONFIG.sync.url.includes("?") ? "&" : "?";
-    const r = await fetch(CONFIG.sync.url + sep + "tasks=1");
-    const j = await r.json();
-    PUSHED = (j && Array.isArray(j.tasks) ? j.tasks : []).map(task => ({
+    const j = await readJsonOk(await fetchWithTimeout(CONFIG.sync.url + sep + "tasks=1", 30000));
+    if(seq !== pushedRead || !j?.ok || !Array.isArray(j.tasks)) return;
+    PUSHED = j.tasks.map(task => ({
       ...task, due: Nightly.taskDueISO(task.due)
     }));
-  }catch(e){ PUSHED = []; }
+  }catch(e){ /* Keep the last confirmed assignments until the next read. */ }
 }
 
 function taskAppliesTo(t, store){
@@ -2661,27 +2694,44 @@ function supplyInfo(iso){
     overdue: today > due
   };
 }
-function toggleSupply(){
+async function toggleSupply(){
+  if(!active || supplyCheckLabel()) return;
   const already = !!loadSupplyTick();
   const who = getWho();
   if(!already && !who){ askWho("supply"); return; }
-  if(already) saveSupplyTick(null);
-  else saveSupplyTick({ at: new Date().toISOString(), by: who });
   const p = salesPeriodOn(todayISO());
+  const key = supplyTickKey(), store = active.name;
+  const record = already ? null : {at:new Date().toISOString(), by:who};
   if(syncOn() && p){
+    supplyWrites.add(key);
+    ++supplyRead;
+    render();
     try{
-      fetch(CONFIG.sync.url, {
+      const result = await readJsonOk(await fetchWithTimeout(CONFIG.sync.url, 30000, {
         method: "POST",
         headers: { "Content-Type": "text/plain;charset=utf-8" },
         body: JSON.stringify({
-          date: p.start, store: active.name, task: "supply",
+          date: p.start, store, task: "supply",
           label: "Supply order P" + p.n, by: who,
           action: already ? "clear" : "set",
           at: new Date().toISOString()
         })
-      }).catch(() => {});
-    }catch(e){}
+      }));
+      if(!result?.ok) throw Error("Unconfirmed supply update");
+    }catch(e){
+      if(key === supplyTickKey()){
+        say("Couldn’t confirm the supply update. Checking the shared log.");
+        supplySnapshot = {key, verified:false, record:loadSupplyTick()};
+      }
+      return;
+    }finally{
+      supplyWrites.delete(key);
+      if(key === supplyTickKey() && !supplySnapshot?.verified){ render(); refreshSupplyTick(); }
+    }
   }
+  if(key !== supplyTickKey()) return;
+  supplySnapshot = {key, verified:true, record};
+  saveSupplyTick(record);
   render();
 }
 function supplySeenKey(){
@@ -2694,7 +2744,7 @@ function closeSupplyAsk(){
 }
 function maybeSupplyPopup(){
   const info = supplyInfo(todayISO());
-  if(!info || !info.url || !info.open || loadSupplyTick()) return;
+  if(!info || !info.url || !info.open || loadSupplyTick() || supplyCheckLabel()) return;
   try{ if(localStorage.getItem(supplySeenKey())) return; }catch(e){}
   const el = $("supplyAsk");
   if(!el) return;
@@ -2884,7 +2934,7 @@ function renderSupply(){
   const info = supplyInfo(todayISO());
   if(!info || !info.url) return;
   const done = loadSupplyTick();
-  if(done) return;
+  if(done || supplyCheckLabel()) return;
   if(!(info.open || info.overdue)) return;
 
   const box = document.createElement("div");
@@ -3342,11 +3392,11 @@ function enforceNightlyLogout(){
   }
   armCutoffTimer();
 }
-function fetchWithTimeout(url, ms){
-  if(typeof AbortController === "undefined") return fetch(url);
+function fetchWithTimeout(url, ms, options){
+  if(typeof AbortController === "undefined") return fetch(url, options);
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), ms);
-  return fetch(url, { signal: ctrl.signal }).finally(() => clearTimeout(timer));
+  return fetch(url, { ...options, signal: ctrl.signal }).finally(() => clearTimeout(timer));
 }
 async function readJsonOk(res){
   if(!res || !res.ok) return null;
@@ -3399,15 +3449,14 @@ async function fetchDayRecords(storeName, iso){
 /* Supply ticks are stored on the period's start date, not on the Thursday
    they are due, so another tablet's submission is not in yesterday's row. */
 async function sharedSupplyOn(storeName, iso){
-  if(!syncOn() || !iso) return false;
+  if(!syncOn() || !iso) return undefined;
   const sep = CONFIG.sync.url.includes("?") ? "&" : "?";
   try{
-    const r = await fetchWithTimeout(CONFIG.sync.url + sep + "date=" + encodeURIComponent(iso), 4000);
+    const r = await fetchWithTimeout(CONFIG.sync.url + sep + "date=" + encodeURIComponent(iso), 20000);
     const j = await readJsonOk(r);
-    if(!j) return false;
-    const rec = (canonStores(j.stores || {}))[storeName] || {};
-    return !!rec.supply;
-  }catch(e){ return false; }
+    if(!j?.ok || !j.stores) return undefined;
+    return canonStores(j.stores)[storeName]?.supply || null;
+  }catch(e){ return undefined; }
 }
 async function showMissedNotice(){
   if(!active || !nightlyReady()) return;
@@ -3423,12 +3472,13 @@ async function showMissedNotice(){
   try{ if(localStorage.getItem(ackKey) === "1") return; }catch(e){}
 
   const period = salesPeriodOn(prev);
-  const supplyDue = !!(period && Nightly.supplyDueOn(prev, period.start));
+  let supplyDue = !!(period && Nightly.supplyDueOn(prev, period.start));
   let supplyDone = Nightly.supplyIsRecorded(supplyDoneFor(storeName, prev), got.done, null);
   if(supplyDue && !supplyDone && period && period.start !== prev){
     const onPeriodStart = await sharedSupplyOn(storeName, period.start);
     if(!active || active.name !== storeName) return;
-    supplyDone = Nightly.supplyIsRecorded(false, null, onPeriodStart ? { supply: true } : null);
+    if(onPeriodStart === undefined) supplyDue = false;
+    else supplyDone = !!onPeriodStart;
   }
   const missed = Nightly.missedItems(prev, got.done, {
     includeWorkshop: got.includeWorkshop,
@@ -3507,8 +3557,14 @@ function refreshVisibleChecklists(){
   if($("dist").classList.contains("on") && distView === "stores" && datesForPeriod().includes(todayISO())) renderDist();
 }
 setInterval(refreshVisibleChecklists, 60000);
+function refreshStoreReminders(){
+  if(document.hidden || !active) return;
+  refreshSupplyTick();
+  loadPushed().then(() => { if(active) renderPushed(); });
+}
+setInterval(refreshStoreReminders, 300000);
 document.addEventListener("visibilitychange", () => {
-  if(document.visibilityState === "visible"){ enforceNightlyLogout(); refreshVisibleChecklists(); }
+  if(document.visibilityState === "visible"){ enforceNightlyLogout(); refreshVisibleChecklists(); refreshStoreReminders(); }
 });
 window.addEventListener("pageshow", () => enforceNightlyLogout());
 window.addEventListener("focus", () => enforceNightlyLogout());
