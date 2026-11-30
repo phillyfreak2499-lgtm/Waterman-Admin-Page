@@ -11,19 +11,24 @@ const path = source.slice(start < 0 ? source.indexOf("function missedAckKey(") :
 const stores = ["WAX", "ARL", "SLK", "ALL", "FTW", "PLN", "RKW", "TMP", "ALN", "CST", "WCO"];
 const storeNames = { ALL: "Fort Worth - Alliance", FTW: "Fort Worth - Hulen" };
 
-async function signIn(now, code, periodStart = "2026-11-22") {
+async function signIn(now, code, periodStart = "2026-11-22", readable = true) {
   const active = { code, name: storeNames[code] || code, district: "West" };
   const fields = new Map();
   const datesRead = [];
   let shown = false;
   class Clock extends Date { constructor(...args) { super(...(args.length ? args : [now])); } }
   const context = {
-    Date: Clock, Nightly, active,
+    Date: Clock, Nightly, active, CHECKLISTS: ["opening", "closing"],
     nightlyReady: () => true,
     prettyISO: (iso) => iso,
     localStorage: { getItem: () => null },
     localDayFor: (_name, iso) => { datesRead.push(iso); return {}; },
-    syncOn: () => false,
+    syncOn: () => true,
+    CONFIG: {sync: {url:"https://example.test/"}},
+    fetchWithTimeout: async () => ({ok:true, json:async () => ({stores:{}})}),
+    readJsonOk: async r => r?.ok ? r.json() : null,
+    checklistData: async () => readable ? {ok:true, tasks:["opening","closing"], days:{}} : null,
+    canonStores: stores => stores,
     salesPeriodOn: () => ({ start: periodStart, year: 2026, n: 13 }),
     $: (id) => {
       if (!fields.has(id)) fields.set(id, {
@@ -69,4 +74,9 @@ test("a regular supply Thursday still prompts for supply and Sunday is still ski
   const monday = await signIn("2026-11-30T16:00:00Z", "PLN");
   assert.deepEqual(monday.datesRead, []);
   assert.equal(monday.shown, false);
+});
+
+test("unavailable response sheets do not produce missed-checklist reminders", async () => {
+  const result = await signIn("2026-11-28T16:00:00Z", "FTW", "2026-11-22", false);
+  assert.equal(result.title, "You missed 3 things yesterday");
 });

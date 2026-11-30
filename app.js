@@ -15,7 +15,7 @@
    employee never has to pick their store twice.
    ===================================================================== */
 
-const BUILD = "2026-11-23-c";
+const BUILD = "2026-11-30-checklists";
 
 const CONFIG = {
   // Set to false to let anyone straight in without a code.
@@ -375,10 +375,66 @@ let cutoffTimer = null;
 
 /* ---- daily check-off state: per store, per calendar day, on this tablet ---- */
 function dayKey(){ return "wg-ops-done-" + active.name + "-" + todayISO(); }
-function loadDone(){
-  try{ return JSON.parse(localStorage.getItem(dayKey()) || "{}"); }catch(e){ return {}; }
+const CHECKLISTS = ["opening", "closing"];
+let checklistSnapshot = null;
+let checklistRequest = 0;
+function checklistDay(ticks, forms){
+  const day = Object.assign({}, ticks);
+  CHECKLISTS.forEach(id => { delete day[id]; });
+  return Object.assign(day, forms);
 }
-function saveDone(o){ try{ localStorage.setItem(dayKey(), JSON.stringify(o)); }catch(e){} }
+function checklistLabel(id, date, rec, verified){
+  if(rec){
+    const at = new Date(rec.at);
+    const otherDate = Nightly.chicagoISO(at) !== date;
+    const when = at.toLocaleString("en-US", {
+      timeZone:"America/Chicago", hour:"numeric", minute:"2-digit",
+      ...(otherDate ? {month:"short", day:"numeric"} : {})
+    });
+    return (rec.status === "late" ? "Late" : "On time") + " · " + when + " CT";
+  }
+  if(!verified) return "Unable to verify";
+  const hour = id === "opening" ? 13 : 21;
+  const now = new Date();
+  const today = Nightly.chicagoISO(now);
+  if(date < today || (date === today && Nightly.chicagoParts(now).hour >= hour)) return "Missing";
+  return "Due before " + (id === "opening" ? "1" : "9") + " p.m. CT";
+}
+async function checklistData(from, to, includeWorkshop){
+  if(!syncOn()) return null;
+  const url = new URL(CONFIG.sync.url);
+  url.searchParams.set("forms", includeWorkshop ? "1" : "daily");
+  url.searchParams.set("from", from);
+  url.searchParams.set("to", to);
+  try {
+    const j = await readJsonOk(await fetchWithTimeout(url, 20000));
+    return j && j.ok && j.checklistVersion === 1 && Array.isArray(j.tasks) ? j : null;
+  } catch(e){ return null; }
+}
+async function refreshStoreChecklists(){
+  if(!active || document.hidden) return;
+  const store = active.name, date = todayISO(), seq = ++checklistRequest;
+  const data = await checklistData(date, date, false);
+  if(seq !== checklistRequest || !active || active.name !== store || todayISO() !== date) return;
+  const records = data && data.days[date] && data.days[date][store];
+  checklistSnapshot = {key:dayKey(), tasks:data ? data.tasks : [], records:records || {}};
+  CHECKLISTS.forEach(paintTask);
+  renderBrief();
+  tick();
+}
+function loadDone(){
+  return checklistDay(localDayFor(active.name, todayISO()), checklistSnapshot?.key === dayKey() ? checklistSnapshot.records : {});
+}
+function saveDone(o){
+  // Keep historical manual entries intact for the tick-versus-form comparison.
+  const stored = localDayFor(active.name, todayISO());
+  for(const id of CHECKLISTS){ delete o[id]; if(stored[id]) o[id] = stored[id]; }
+  try{ localStorage.setItem(dayKey(), JSON.stringify(o)); }catch(e){}
+}
+function storeChecklistLabel(id, rec){
+  if(!checklistSnapshot || checklistSnapshot.key !== dayKey()) return "Checking form…";
+  return checklistLabel(id, todayISO(), rec, checklistSnapshot.tasks.includes(id));
+}
 function supplyTickKey(){
   if(!active) return "";
   const p = salesPeriodOn(todayISO());
@@ -430,6 +486,7 @@ function askWho(taskId){
 }
 
 function toggleTask(id){
+  if(CHECKLISTS.includes(id)) return;
   const o = loadDone();
   if(o[id]){ commitTask(id); return; }        // untick needs no name
   if(!getWho()){ askWho(id); return; }
@@ -441,6 +498,7 @@ const TAP_GUARD_MS = 600;
 const lastTap = {};
 
 function commitTask(id){
+  if(CHECKLISTS.includes(id)) return;
   if(String(id).indexOf("push:") === 0){
     const t = PUSHED.find(x => ("push:" + x.id) === id);
     if(t) togglePushed(t);
@@ -476,7 +534,9 @@ function paintTask(id){
     const lbl = b.querySelector(".lbl");
     if(lbl){
       const by = doneBy(id);
-      lbl.textContent = on ? ((doneAt(id) || "Done") + (by ? " · " + by : "")) : (t ? t.short : "Done");
+      lbl.textContent = CHECKLISTS.includes(id) ? storeChecklistLabel(id, done[id]) :
+        on ? ((doneAt(id) || "Done") + (by ? " · " + by : "")) : (t ? t.short : "Done");
+      if(CHECKLISTS.includes(id)) b.setAttribute("aria-label", t.full + " — " + lbl.textContent);
     }
     const tile = b.closest(".tile");
     if(tile){
@@ -678,6 +738,7 @@ function unlock(s, opts){
   $("gate").style.display = "none";
   $("app").classList.add("on");
   render();
+  refreshStoreChecklists();
   showHandover();
   try{
     const mine = localNote(s.name, todayISO());
@@ -757,8 +818,15 @@ function tileFor(m, href = m.internal ? "" : linkFor(m.key)){
       b.setAttribute("aria-label", t.full + (on ? " — done" : " — not done yet"));
       b.innerHTML = '<span class="box">' + TICK + '</span><span class="lbl"></span>';
       const by = doneBy(t.id);
-      b.querySelector(".lbl").textContent = on ? ((doneAt(t.id) || "Done") + (by ? " · " + by : "")) : t.short;
-      b.addEventListener("click", () => toggleTask(t.id));
+      const label = b.querySelector(".lbl");
+      if(CHECKLISTS.includes(t.id)){
+        b.disabled = true;
+        label.textContent = storeChecklistLabel(t.id, done[t.id]);
+        b.setAttribute("aria-label", t.full + " — " + label.textContent);
+      } else {
+        label.textContent = on ? ((doneAt(t.id) || "Done") + (by ? " · " + by : "")) : t.short;
+        b.addEventListener("click", () => toggleTask(t.id));
+      }
       row.appendChild(b);
     });
     wrap.appendChild(row);
@@ -896,7 +964,7 @@ function progressStrip(){
   b.textContent = ticked + " of " + TASKS.length;
   txt.appendChild(b);
   txt.appendChild(document.createTextNode(
-    " ticked off today" + (open.length ? "  ·  still open: " + open.map(x => x.full).join(", ") : "  ·  all clear")));
+    " complete today" + (open.length ? "  ·  remaining: " + open.map(x => x.full).join(", ") : "  ·  all clear")));
 }
 
 function taskDone(id){
@@ -1151,8 +1219,7 @@ function allWeeks(){
   return out;
 }
 function todayISO(){
-  const d = new Date();
-  return d.getFullYear() + "-" + String(d.getMonth()+1).padStart(2,"0") + "-" + String(d.getDate()).padStart(2,"0");
+  return Nightly.chicagoISO(new Date());
 }
 function findWeekFor(iso){
   const ws = allWeeks();
@@ -1326,53 +1393,36 @@ function datesForPeriod(){
 
 /* One request for a span, rather than one per day. */
 async function fetchSpan(dates){
-  const out = {};
-  if(!syncOn()){
-    dates.forEach(d => { out[d] = {}; STORES.forEach(s => {
-      const v = localDayFor(s.name, d);
-      if(Object.keys(v).length) out[d][s.name] = v;
-    }); });
-    return { data: out, mode: "local" };
-  }
   const from = dates[0], to = dates[dates.length-1];
   const cacheKey = from + ".." + to;
-  if(distCache[cacheKey]) return { data: distCache[cacheKey], mode: "remote" };
-  try{
-    const sep = CONFIG.sync.url.includes("?") ? "&" : "?";
-    const [r, rf] = await Promise.all([
-      fetch(CONFIG.sync.url + sep + "from=" + from + "&to=" + to),
-      fetch(CONFIG.sync.url + sep + "forms=1&from=" + from + "&to=" + to).catch(() => null)
+  const cached = distCache[cacheKey];
+  if(cached && Date.now() < cached.expires) return cached.result;
+  let ticks = null, forms = null;
+  if(syncOn()){
+    const url = new URL(CONFIG.sync.url);
+    url.searchParams.set("from", from);
+    url.searchParams.set("to", to);
+    [ticks, forms] = await Promise.all([
+      fetchWithTimeout(url, 20000).then(readJsonOk).catch(() => null),
+      checklistData(from, to, true)
     ]);
-    if(!r.ok) throw new Error("http " + r.status);
-    const j = await r.json();
-    const days = j.days || {};
-    dates.forEach(d => { out[d] = canonStores(days[d] || {}); });
-
-    /* A real form submission beats a tick. Opening, closing and workshop already
-       produce a response row; the tick for those is only a convenience copy. */
-    if(rf && rf.ok){
-      try{
-        const jf = await rf.json();
-        const fdays = (jf && jf.days) || {};
-        dates.forEach(d => {
-          const src = canonStores(fdays[d]); if(!src) return;
-          Object.keys(src).forEach(store => {
-            if(!out[d][store]) out[d][store] = {};
-            Object.keys(src[store]).forEach(task => { out[d][store][task] = src[store][task]; });
-          });
-        });
-      }catch(e){}
-    }
-
-    distCache[cacheKey] = out;
-    return { data: out, mode: "remote" };
-  }catch(e){
-    dates.forEach(d => { out[d] = {}; STORES.forEach(s => {
-      const v = localDayFor(s.name, d);
-      if(Object.keys(v).length) out[d][s.name] = v;
-    }); });
-    return { data: out, mode: "error" };
   }
+  const data = {};
+  const verified = forms ? forms.tasks : [];
+  for(const d of dates){
+    data[d] = {};
+    const logged = canonStores(ticks?.days?.[d] || {});
+    const submissions = canonStores(forms?.days?.[d] || {});
+    for(const s of STORES){
+      const manual = ticks?.ok ? logged[s.name] : localDayFor(s.name, d);
+      data[d][s.name] = checklistDay(manual, submissions[s.name]);
+    }
+  }
+  const result = {data, verified, mode:ticks?.ok ? "remote" : syncOn() ? "error" : "local"};
+  if(ticks?.ok && CHECKLISTS.every(id => verified.includes(id))){
+    distCache[cacheKey] = {expires:Date.now() + 30000, result};
+  }
+  return result;
 }
 
 async function fetchDay(iso){
@@ -1392,7 +1442,7 @@ async function fetchDay(iso){
 let lastSpan = { dates: [], data: {} };
 
 function exportCSV(){
-  const { dates, data } = lastSpan;
+  const { dates, data, verified } = lastSpan;
   if(!dates.length){ say("Nothing loaded to export yet."); return; }
 
   const rows = [["Date","District","Store","Task","Status","By","Time","Source"]];
@@ -1402,9 +1452,9 @@ function exportCSV(){
     const at = rec ? new Date(rec.at || rec) : null;
     rows.push([
       d, s.district, s.name, t.full,
-      rec ? "done" : "not recorded",
+      CHECKLISTS.includes(t.id) ? checklistLabel(t.id, d, rec, verified.includes(t.id)).split(" · ")[0] : rec ? "done" : "not recorded",
       rec && rec.by ? rec.by : "",
-      at ? at.toLocaleTimeString([], {hour:"2-digit", minute:"2-digit"}) : "",
+      at ? at.toLocaleString("en-US", {timeZone:"America/Chicago", dateStyle:"short", timeStyle:"short"}) + " CT" : "",
       rec ? (rec.src === "form" ? "form response" : "tick") : ""
     ]);
   })));
@@ -1491,7 +1541,7 @@ function syncScopeButtons(){
 
 function scoreClass(n){ return n === TASKS.length ? "full" : (n === 0 ? "none" : "part"); }
 
-function storeCard(store, day){
+function storeCard(store, day, date, verified){
   const done = TASKS.filter(t => day && day[t.id]).length;
 
   const card = document.createElement("div");
@@ -1515,7 +1565,11 @@ function storeCard(store, day){
     c.className = "cell" + (rec ? " yes" : "") + (rec && rec.src === "form" ? " src-form" : "");
     c.innerHTML = '<span class="mk">' + TICK + '</span><span class="ab"></span>';
     c.querySelector(".ab").textContent = t.abbr;
-    if(rec){
+    if(CHECKLISTS.includes(t.id)){
+      const status = checklistLabel(t.id, date, rec, verified.includes(t.id));
+      c.querySelector(".ab").textContent = t.abbr + " · " + status.split(" · ")[0];
+      c.title = t.full + " — " + status + (rec?.by ? " · " + rec.by : "");
+    } else if(rec){
       const at = new Date(rec.at || rec);
       c.title = t.full + " — " + (rec.src === "form" ? "submitted" : "ticked") + " " +
         (rec.by ? "by " + rec.by + ", " : "") +
@@ -2328,7 +2382,7 @@ function openViewer(title, url, taskId){
   $("vwFrame").src = embedURL(url);
 
   const foot = $("vwFoot");
-  if(viewerTask && active && !loadDone()[viewerTask]){
+  if(viewerTask && !CHECKLISTS.includes(viewerTask) && active && !loadDone()[viewerTask]){
     $("vwAsk").textContent = "When the form says your response is recorded, tick it off here.";
     foot.style.display = "";
   } else {
@@ -2340,6 +2394,7 @@ function openViewer(title, url, taskId){
 function closeViewer(){
   $("viewer").classList.remove("on");
   $("vwFrame").src = "about:blank";     // stop it running in the background
+  if(CHECKLISTS.includes(viewerTask)) refreshStoreChecklists();
   viewerTask = null;
 }
 
@@ -2553,8 +2608,9 @@ async function renderDist(){
     host.appendChild(l);
   }
 
-  const { data: span, mode } = await fetchSpan(dates);
-  lastSpan = { dates: dates, data: span };
+  const { data: span, mode, verified } = await fetchSpan(dates);
+  if(dates.join() !== datesForPeriod().join() || distView !== "stores") return;
+  lastSpan = { dates: dates, data: span, verified };
   host.innerHTML = "";
 
   const inScope = STORES.filter(s => distScope === "all" || s.district === distScope);
@@ -2574,10 +2630,10 @@ async function renderDist(){
   tally.className = "tally";
   const storeDays = inScope.length * dates.length;
   const rows = distPeriod === "day"
-    ? [[ticked + "/" + total, "tasks ticked"],
+    ? [[ticked + "/" + total, "tasks complete"],
        [fullStoreDays + "/" + inScope.length, "stores complete"],
        [String(emptyStores), emptyStores === 1 ? "store with nothing" : "stores with nothing"]]
-    : [[(total ? Math.round(ticked/total*100) : 0) + "%", "of tasks ticked"],
+    : [[(total ? Math.round(ticked/total*100) : 0) + "%", "of tasks complete"],
        [fullStoreDays + "/" + storeDays, "store-days complete"],
        [String(emptyStores), emptyStores === 1 ? "store with nothing" : "stores with nothing"]];
   rows.forEach(([n,k]) => {
@@ -2601,7 +2657,7 @@ async function renderDist(){
     const grid = document.createElement("div");
     grid.className = "store-cards";
     STORES.filter(s => s.district === g).forEach(s => {
-      if(distPeriod === "day")       grid.appendChild(storeCard(s, span[distISO] && span[distISO][s.name]));
+      if(distPeriod === "day")       grid.appendChild(storeCard(s, span[distISO] && span[distISO][s.name], distISO, verified));
       else if(distPeriod === "week") grid.appendChild(weekCard(s, span, dates));
       else                           grid.appendChild(monthCard(s, span, dates));
     });
@@ -2619,7 +2675,7 @@ async function renderDist(){
   const note = document.createElement("div");
   note.className = "dist-note";
   if(mode === "remote"){
-    note.innerHTML = "<h3>Reading the shared tick log</h3><p>Every store's tablet posts here as tasks get ticked. An empty box means nobody ticked it — which is not proof the work wasn't done, only that nobody marked it.</p>";
+    note.textContent = "Opening and closing use the first Google Form submission for each store and business date. Banking and EOD use store checkmarks.";
   } else if(mode === "error"){
     note.innerHTML = "<h3>Couldn't reach the tick log</h3><p>The endpoint is set but didn't answer, so this is only what this tablet knows. Check that the Apps Script deployment is set to <code>Anyone</code> and that the URL in <code>CONFIG.sync.url</code> ends in <code>/exec</code>.</p>";
   } else {
@@ -2628,6 +2684,8 @@ async function renderDist(){
       "<p>To see all eleven for real, deploy the <code>apps-script.gs</code> file as a Google Apps Script web app and paste its URL into <code>CONFIG.sync.url</code>.</p>";
   }
   host.appendChild(note);
+  const unavailable = CHECKLISTS.filter(id => !verified.includes(id));
+  if(unavailable.length) note.appendChild(document.createTextNode(" Unable to verify " + unavailable.join(" and ") + " submissions. Totals are partial."));
 }
 
 
@@ -2790,7 +2848,7 @@ function renderBrief(){
   if(hh < CONFIG.hours.pmStarts){
     if(taskDone("opening")){
       const rec = loadDone().opening;
-      row("First job", "Opening marked" + (getWho() ? " · " + getWho() : "") + ".", false);
+      row("First job", "Opening submitted" + (rec.by ? " · " + rec.by : "") + ".", false);
     } else {
       row("First job", "Opening Checklist is still open.", false);
     }
@@ -3048,7 +3106,7 @@ async function renderAdmin(){
   nrow.appendChild(nin);
   const nf = document.createElement("div");
   nf.className = "lrow-f";
-  nf.innerHTML = '<span class="hint">A list of what has not been ticked, at 11am and 7pm on trading days. Leave blank for none. Run <code>installNudges()</code> once in Apps Script to switch the schedule on.</span>';
+  nf.innerHTML = '<span class="hint">Scheduled reminders use form submissions for opening and closing, and store checkmarks for the other daily tasks. Leave blank for none.</span>';
   nrow.appendChild(nf);
   host.appendChild(nrow);
 
@@ -3129,7 +3187,7 @@ async function renderAdmin(){
 }
 
 /* wire up */
-try{ const gs=document.getElementById("gateStamp"); if(gs) gs.textContent = "Build " + BUILD + "  ·  Period logic + supply order"; }catch(e){}
+try{ const gs=document.getElementById("gateStamp"); if(gs) gs.textContent = "Build " + BUILD; }catch(e){}
 buildGate();
 (function paintGatePeriod(){
   const el = $("gatePeriod");
@@ -3363,25 +3421,28 @@ async function fetchDayRecords(storeName, iso){
   let tickStore = null;
   let formStore = null;
   let includeWorkshop = false;
+  let verified = [];
   if(syncOn()){
     const sep = CONFIG.sync.url.includes("?") ? "&" : "?";
     /* Each read fails on its own. A tick timeout must not throw away a form
        response that already came back, or a real submission looks missed. */
     const [ticks, forms] = await Promise.all([
       fetchWithTimeout(CONFIG.sync.url + sep + "date=" + encodeURIComponent(iso), 4000).catch(() => null),
-      fetchWithTimeout(CONFIG.sync.url + sep + "forms=1&from=" + iso + "&to=" + iso, 4000).catch(() => null)
+      checklistData(iso, iso, true)
     ]);
     const j = await readJsonOk(ticks);
     if(j) tickStore = (canonStores(j.stores || {}))[storeName] || {};
-    const jf = await readJsonOk(forms);
+    const jf = forms;
     if(jf && jf.ok){
+      verified = jf.tasks;
       if(Array.isArray(jf.tasks) && jf.tasks.indexOf("workshop") >= 0) includeWorkshop = true;
       const days = jf.days || {};
       formStore = (canonStores(days[iso] || {}))[storeName] || {};
     }
   }
   const done = Nightly.mergeRecorded(local, tickStore, formStore);
-  return { done: done, includeWorkshop: includeWorkshop };
+  CHECKLISTS.forEach(id => { delete done[id]; if(formStore?.[id]) done[id] = true; });
+  return { done: done, includeWorkshop: includeWorkshop, verified };
 }
 /* Supply ticks are stored on the period's start date, not on the Thursday
    they are due, so another tablet's submission is not in yesterday's row. */
@@ -3421,7 +3482,7 @@ async function showMissedNotice(){
     includeWorkshop: got.includeWorkshop,
     supplyDue: supplyDue,
     supplyDone: supplyDone
-  });
+  }).filter(item => !CHECKLISTS.includes(item.id) || got.verified.includes(item.id));
   if(!missed.length) return;
 
   const el = $("missedAsk");
@@ -3488,8 +3549,14 @@ window.addEventListener("beforeinstallprompt", e => {
   if(b) b.style.display = "";
 });
 setInterval(tick, 30000);
+function refreshVisibleChecklists(){
+  if(document.hidden) return;
+  refreshStoreChecklists();
+  if($("dist").classList.contains("on") && distView === "stores" && datesForPeriod().includes(todayISO())) renderDist();
+}
+setInterval(refreshVisibleChecklists, 60000);
 document.addEventListener("visibilitychange", () => {
-  if(document.visibilityState === "visible") enforceNightlyLogout();
+  if(document.visibilityState === "visible"){ enforceNightlyLogout(); refreshVisibleChecklists(); }
 });
 window.addEventListener("pageshow", () => enforceNightlyLogout());
 window.addEventListener("focus", () => enforceNightlyLogout());

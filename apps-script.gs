@@ -41,16 +41,19 @@ var SETTINGS_NAME = 'Settings';
 var NOTES_NAME    = 'Notes';
 var TASKS_NAME    = 'Tasks';
 
-var STORES = ['Waxahachie','Arlington','Southlake','Alliance','Fort Worth',
+var STORES = ['Waxahachie','Arlington','Southlake','Fort Worth - Alliance','Fort Worth - Hulen',
               'Plano','Rockwall','Temple','Allen','College Station','Waco'];
 
 var TASK_IDS = ['opening','bankAM','eod','closing','bankPM'];
 
 /* Store names as they appear in the schedule workbook, mapped to ours. */
 var STORE_ALIASES = {
-  'Alliance- FW': 'Alliance', 'Alliance-FW': 'Alliance', 'Alliance': 'Alliance',
+  'Alliance FW': 'Fort Worth - Alliance', 'Alliance': 'Fort Worth - Alliance',
+  'FW Alliance': 'Fort Worth - Alliance', 'Ft Worth Alliance': 'Fort Worth - Alliance',
+  'Alliance Fort Worth': 'Fort Worth - Alliance',
+  'Hulen': 'Fort Worth - Hulen', 'FW Hulen': 'Fort Worth - Hulen', 'Ft Worth Hulen': 'Fort Worth - Hulen',
   'College S': 'College Station', 'College Station': 'College Station',
-  'Ft. Worth': 'Fort Worth', 'Fort Worth': 'Fort Worth',
+  'Ft Worth': 'Fort Worth - Hulen', 'Fort Worth': 'Fort Worth - Hulen',
   'Rocwall': 'Rockwall', 'Rockwall': 'Rockwall'
 };
 
@@ -223,11 +226,12 @@ function sheetIdFrom_(url) {
 
 function canonStore_(name) {
   var n = String(name || '').trim();
-  if (STORE_ALIASES[n]) return STORE_ALIASES[n];
-  for (var i = 0; i < STORES.length; i++) {
-    if (STORES[i].toLowerCase() === n.toLowerCase()) return STORES[i];
-    // Banking tabs look like "Ft. Worth 421" — match on the leading name.
-    if (n.toLowerCase().indexOf(STORES[i].toLowerCase()) === 0) return STORES[i];
+  // Match the whole name after removing punctuation and an optional banking tab number.
+  function key(s) { return s.toLowerCase().replace(/\s+\d+$/, '').replace(/[^a-z0-9]/g, ''); }
+  var lookup = key(n);
+  var names = STORES.concat(Object.keys(STORE_ALIASES));
+  for (var i = 0; i < names.length; i++) {
+    if (key(names[i]) === lookup) return STORE_ALIASES[names[i]] || names[i];
   }
   return n;
 }
@@ -337,7 +341,7 @@ function doGet(e) {
       if (pace.ok) cachePut_('pace', pace, 900);             // 15 minutes
       return json_(pace);
     }
-    if (pr.forms)    return json_(readForms_(pr.from || '', pr.to || ''));
+    if (pr.forms)    return json_(readForms_(pr.from || '', pr.to || '', pr.forms === 'daily'));
     if (pr.notes)    return json_(readNotes_(pr.store || '', pr.from || '', pr.to || ''));
     if (pr.tasks)    return json_(readTasks_());
 
@@ -605,17 +609,22 @@ function readPace_() {
  * the response sheet URLs in Admin and the company view scores those three on
  * actual submissions.
  */
-function readForms_(from, to) {
+function readForms_(from, to, checklistsOnly) {
   var map = { opening: 'resp.opening', closing: 'resp.closing', workshop: 'resp.workshop' };
+  if (checklistsOnly) delete map.workshop;
+  var cacheKey = 'forms-v2:' + (checklistsOnly ? 'daily' : 'all') + ':' + from + ':' + to;
+  var cached = cacheGet_(cacheKey);
+  if (cached) return cached;
+  var settings = settings_();
   var days = {}, used = [], problems = [];
 
   Object.keys(map).forEach(function (task) {
-    var url = setting_(map[task], '');
+    var url = settings[map[task]];
     if (!url) return;
     try {
       var rows = url.indexOf('/forms/') >= 0
         ? fromForm_(url)          // read the form itself — no linked sheet needed
-        : fromSheet_(url);        // or a linked responses spreadsheet
+        : fromSheet_(url, task !== 'workshop');
       if (!rows.length) { used.push(task); return; }
       used.push(task);
       rows.forEach(function (r) {
@@ -623,14 +632,25 @@ function readForms_(from, to) {
         if (STORES.indexOf(r.store) < 0) return;
         if (!days[r.date]) days[r.date] = {};
         if (!days[r.date][r.store]) days[r.date][r.store] = {};
-        days[r.date][r.store][task] = { at: r.at, by: r.by, src: 'form' };
+        var daily = task === 'opening' || task === 'closing';
+        var previous = days[r.date][r.store][task];
+        if (daily && previous && previous.at <= r.at) return;
+        var record = { at: r.at, by: r.by, src: 'form' };
+        if (daily) {
+          var local = Utilities.formatDate(new Date(r.at), 'America/Chicago', 'yyyy-MM-dd HH:mm');
+          if (local.slice(0, 10) < r.date) return;
+          record.status = local < r.date + (task === 'opening' ? ' 13:00' : ' 21:00') ? 'on-time' : 'late';
+        }
+        days[r.date][r.store][task] = record;
       });
     } catch (err) {
       problems.push(task + ': ' + String(err));
     }
   });
 
-  return { ok: true, tasks: used, problems: problems, days: days };
+  var result = { ok: true, checklistVersion: 1, tasks: used, problems: problems, days: days };
+  if (!problems.length) cachePut_(cacheKey, result, 30);
+  return result;
 }
 
 /** A Google Form read straight from its edit URL. */
@@ -665,29 +685,36 @@ function fromForm_(url) {
 }
 
 /** A linked responses spreadsheet. */
-function fromSheet_(url) {
+function fromSheet_(url, daily) {
   var id = sheetIdFrom_(url);
-  if (!id) return [];
-  var sh = SpreadsheetApp.openById(id).getSheets()[0];
-  var rows = sh.getDataRange().getValues();
-  if (rows.length < 2) return [];
+  if (!id) throw new Error('Invalid response sheet');
+  var book = SpreadsheetApp.openById(id);
+  var sh = book.getSheetByName('Form Responses 1') || book.getSheets()[0];
+  var zone = book.getSpreadsheetTimeZone();
+  var rows = sh.getRange(1, 1, Math.max(sh.getLastRow(), 1), daily ? 4 : sh.getLastColumn()).getValues();
 
-  var head = rows[0].map(function (c) { return String(c).toLowerCase(); });
+  var head = rows[0].map(function (c) { return String(c).trim().toLowerCase(); });
   var cStore = -1, cName = -1, cDate = -1;
   for (var i = 0; i < head.length; i++) {
     if (cStore < 0 && head[i].indexOf('store') >= 0) cStore = i;
     if (cName < 0 && head[i].indexOf('name') >= 0 && head[i].indexOf('store') < 0) cName = i;
     if (cDate < 0 && head[i] === 'date') cDate = i;
   }
-  if (cStore < 0) return [];
+  if (cStore < 0 || (daily && (head[0] !== 'timestamp' || cDate < 0))) throw new Error('Check the response sheet headers');
 
   var out = [];
   for (var r = 1; r < rows.length; r++) {
     var stamp = rows[r][0];
     var when = (stamp instanceof Date) ? stamp : new Date(stamp);
-    if (isNaN(when.getTime())) continue;
+    if (!stamp || isNaN(when.getTime())) continue;
+    var stated = cDate >= 0 ? rows[r][cDate] : '';
+    var businessDate = stated instanceof Date ? Utilities.formatDate(stated, zone, 'yyyy-MM-dd') : String(stated).trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(businessDate)) {
+      if (daily) continue;
+      businessDate = isoDate_(when);
+    }
     out.push({
-      date: (cDate >= 0 && rows[r][cDate] instanceof Date) ? isoDate_(rows[r][cDate]) : isoDate_(when),
+      date: businessDate,
       store: canonStore_(rows[r][cStore]),
       by: cName >= 0 ? String(rows[r][cName] || '') : '',
       at: when.toISOString()
@@ -837,34 +864,47 @@ function sendNudge_(which, tasks) {
   var rows = rowsInRange_(iso, iso);
   var have = {};
   for (var i = 0; i < rows.length; i++) {
-    var st = String(rows[i][2]), tk = String(rows[i][3]);
+    var st = canonStore_(rows[i][2]), tk = String(rows[i][3]);
+    if (tk === 'opening' || tk === 'closing') continue;
     if (!have[st]) have[st] = {};
     if (String(rows[i][6]) === 'clear') delete have[st][tk];
     else have[st][tk] = rows[i][0];                  // keep the time it landed
   }
 
   var stores = pilotStores_();
-  var done = [], missing = [];
+  var done = [], missing = [], unverified = [];
+  var dailyTask = which === 'morning' ? 'opening' : 'closing';
+  var forms = readForms_(iso, iso, true);
+  var readable = forms.tasks.indexOf(dailyTask) >= 0;
+  var formDay = forms.days[iso] || {};
 
   stores.forEach(function (s) {
-    var gaps = tasks.filter(function (t) { return !(have[s] && have[s][t]); });
+    var form = (formDay[s] || {})[dailyTask];
+    if (form) {
+      if (!have[s]) have[s] = {};
+      have[s][dailyTask] = new Date(form.at);
+    }
+    var gaps = tasks.filter(function (t) { return (t !== dailyTask || readable) && !(have[s] && have[s][t]); });
+    if (!readable) unverified.push(s + ' — ' + dailyTask);
+    var formNote = form ? ' (' + dailyTask + ' ' + form.status + ')' : '';
     if (!gaps.length) {
+      if (!readable) return;
       var times = tasks.map(function (t) {
         var when = have[s][t];
         return (when instanceof Date)
           ? Utilities.formatDate(when, Session.getScriptTimeZone(), 'h:mm a')
           : '';
       }).filter(String);
-      done.push(s + (times.length ? ' — ' + times.join(', ') : ''));
+      done.push(s + (times.length ? ' — ' + times.join(', ') : '') + formNote);
     } else {
-      missing.push(s + ' — still open: ' + gaps.join(', '));
+      missing.push(s + ' — still open: ' + gaps.join(', ') + formNote);
     }
   });
 
   var label = which === 'morning' ? 'Morning check' : 'Evening check';
   var subject = missing.length
     ? 'Ops Deck: ' + missing.length + ' of ' + stores.length + ' outstanding (' + which + ')'
-    : 'Ops Deck: all clear (' + which + ')';
+    : (unverified.length ? 'Ops Deck: checklist verification unavailable' : 'Ops Deck: all clear (' + which + ')');
 
   var body = label + ' — ' + iso + '\n';
   body += 'Covering ' + stores.length + ' store' + (stores.length === 1 ? '' : 's') + '.\n\n';
@@ -874,11 +914,11 @@ function sendNudge_(which, tasks) {
   }
   if (missing.length) {
     body += 'OUTSTANDING (' + missing.length + ')\n' + missing.join('\n') + '\n\n';
-  } else {
+  } else if (!unverified.length) {
     body += 'Nothing outstanding.\n\n';
   }
-
-  body += 'A store listed as outstanding means nobody ticked it — not proof the work was skipped.\n';
+  if (unverified.length) body += 'UNABLE TO VERIFY\n' + unverified.join('\n') + '\n';
+  body += 'Checklist times come from Google Form submissions. Banking and EOD use store checkmarks.\n';
 
   MailApp.sendEmail(to, subject, body);
 }

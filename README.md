@@ -257,7 +257,14 @@ Needs the three forms connected under **Form responses** on the Admin page.
 
 ## Form responses beat ticks
 
-Opening, closing and workshop each already write a row to a Google Form response sheet.
+Opening and closing check off automatically from the first valid form submission for
+each store and business date. The store deck refreshes roughly once a minute and when
+the form viewer closes. Submissions must arrive before 1 p.m. Central for opening or
+9 p.m. Central for closing to be on time. A later submission still completes the task.
+If a response source is unavailable, the deck shows the verification failure.
+Reminder emails and the company report use the same submission records.
+
+Opening, closing and workshop each write a row to a Google Form response sheet.
 That row is the real record; a tick is a convenience copy. Save those three response
 sheet URLs on the Admin page and the Company View scores them on actual submissions —
 cells sourced that way carry a small dot and the tooltip says "submitted" rather than
