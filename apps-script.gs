@@ -1165,10 +1165,11 @@ function initialsRows_(values, kind) {
     if (kind === 'bank' ? !/^\d{1,2}$/.test(label) || day < 1 || day > 31 :
         label.toLowerCase() !== String(weekdays[(i-1)%7]).toLowerCase()) continue;
     var initials = String(values[i][1]).trim();
-    var closed = /^(closed|holiday|thanksgiving|christmas)$/i.test(initials);
-    var groups = initials.toUpperCase().split(/\s*[/,&+\s-]+\s*/).filter(Boolean);
-    var signed = !closed && !/^(?:N\/?A|NONE|OFF|PTO|SICK|TBD)$/i.test(initials) &&
-      groups.length > 0 && groups.every(function(g){ return /^[A-Z]{1,4}$/.test(g); });
+    var entry = initials.replace(/^[\/,&+\s-]+|[\/,&+\s-]+$/g,'');
+    var closed = /^(closed|holiday|thanksgiving|christmas)$/i.test(entry);
+    var groups = entry.toUpperCase().split(/[\/,&+\s-]+/);
+    var signed = !closed && !/^(?:N\/?A|NONE|OFF|PTO|SICK|TBD)$/i.test(entry) &&
+      groups.every(function(g){ return /^[A-Z]{1,4}$/.test(g); });
     out[day] = {by:signed ? initials : '', closed:closed};
   }
   return out;
