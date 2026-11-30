@@ -45,10 +45,14 @@ test('supply status uses the shared period tick on a fresh tablet and follows a 
 test('a previously installed cache-first worker cannot serve the old daily controls on reload',()=>{
   const html=fs.readFileSync(require.resolve('./index.html'),'utf8');
   const worker=fs.readFileSync(require.resolve('./sw.js'),'utf8');
+  const {build,assets}=vm.runInNewContext(worker+'\n;({build:BUILD,assets:SHELL})',{
+    self:{addEventListener(){},registration:{scope:'https://example.test/'}}, URL
+  });
+  assert.equal(source.match(/const BUILD = "([^"]+)"/)[1],build);
   const scripts=Array.from(html.matchAll(/<script src="([^"]+)"/g),m=>m[1]);
   for(const file of ['nightly.js','app.js']){
     const url=scripts.find(s=>s.startsWith(file+'?v='));
     assert.ok(url,'New HTML must bypass the old '+file+' cache key');
-    assert.ok(worker.includes("'./"+url+"'"),'Offline installation must include '+url);
+    assert.ok(assets.includes('./'+url),'Offline installation must include '+url);
   }
 });

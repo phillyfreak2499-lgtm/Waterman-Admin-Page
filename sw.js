@@ -1,52 +1,49 @@
-/* Waterman Ops Deck — offline shell.
- *
- * The deck is one HTML file, so "offline" just means keeping that file and its icons
- * on the device. Anything that talks to the shared log always goes to the network and
- * is never cached: a stale tick grid would be worse than an honest blank one.
- *
- * Bump CACHE when you deploy and want tablets to pick the new file up immediately.
- */
-const CACHE = 'ops-deck-2026-11-30-store-reminders';
-const SHELL = [
-  './',
-  './index.html',
-  './nightly.js?v=20261130-reminders',
-  './app.js?v=20261130-reminders',
-  './icon-192.png',
-  './icon-512.png',
-  './icon-maskable-512.png',
-  './manifest.webmanifest'
-];
+/* Install the complete release before handing any tablet its new shell. */
+const BUILD = '2026-11-30-tablet-updates';
+const CACHE = 'ops-deck-' + BUILD;
+const ENTRY = './index.html?v=' + BUILD;
+const SCRIPTS = ['./nightly.js?v=' + BUILD, './app.js?v=' + BUILD];
+const SHELL = [ENTRY, ...SCRIPTS, './icon-192.png', './icon-512.png',
+  './icon-maskable-512.png', './manifest.webmanifest'];
 
-self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL.map(path => new Request(path,{cache:'reload'})))).then(() => self.skipWaiting()));
+self.addEventListener('install', event => {
+  event.waitUntil((async () => {
+    const cache = await caches.open(CACHE);
+    await cache.addAll(SHELL.map(path => new Request(path, {cache:'reload'})));
+    const html = await (await cache.match(ENTRY)).text();
+    if(!SCRIPTS.every(path => html.includes('src="' + path.slice(2) + '"'))){
+      throw Error('The published deck and scripts have different versions.');
+    }
+    await self.skipWaiting();
+  })());
 });
 
-self.addEventListener('activate', (e) => {
-  e.waitUntil(
-    caches.keys()
-      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
-      .then(() => self.clients.claim())
-  );
+self.addEventListener('activate', event => {
+  event.waitUntil((async () => {
+    const keys = await caches.keys();
+    await Promise.all(keys.filter(k => k.startsWith('ops-deck-') && k !== CACHE).map(k => caches.delete(k)));
+    await self.clients.claim();
+  })());
 });
 
-self.addEventListener('fetch', (e) => {
-  const req = e.request;
-  if (req.method !== 'GET') return;
-  const url = new URL(req.url);
-  if (url.origin !== self.location.origin) return;
-
-  if (req.mode === 'navigate' || url.pathname.endsWith('/index.html')) {
-    e.respondWith(
-      fetch(req)
-        .then((res) => {
-          const copy = res.clone();
-          caches.open(CACHE).then((c) => c.put('./index.html', copy));
-          return res;
-        })
-        .catch(() => caches.match('./index.html').then((r) => r || caches.match('./')))
-    );
-    return;
+self.addEventListener('message', event => {
+  if(event.data?.type === 'ops-deck-build'){
+    event.source?.postMessage({type:'ops-deck-build', build:BUILD});
   }
-  e.respondWith(caches.match(req).then((hit) => hit || fetch(req)));
+});
+
+const root = new URL('./', self.registration.scope);
+const entryPath = new URL('index.html', root).pathname;
+const assets = new Set(SHELL.map(path => new URL(path, root).href));
+self.addEventListener('fetch', event => {
+  const req = event.request;
+  if(req.method !== 'GET') return;
+  const url = new URL(req.url);
+  if(url.origin !== root.origin) return;
+  const deckPage = req.mode === 'navigate' && (url.pathname === root.pathname || url.pathname === entryPath);
+  if(!deckPage && !assets.has(url.href)) return;
+  event.respondWith((async () => {
+    const cache = await caches.open(CACHE);
+    return await cache.match(deckPage ? ENTRY : req) || fetch(req);
+  })());
 });

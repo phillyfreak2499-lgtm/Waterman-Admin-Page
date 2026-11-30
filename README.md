@@ -196,7 +196,15 @@ Ticks made offline stay on that tablet and are not posted to the shared log, so 
 that lost signal reads blank in the Company View until someone re-ticks. Worth knowing
 before you read too much into a gap.
 
-To force every tablet onto a new version immediately, bump `CACHE` in `sw.js`.
+An open deck checks for releases every five minutes while visible and when it returns
+to the foreground or reconnects. Once the new release is downloaded, each tablet
+switches after 15 seconds of inactivity. Open forms, admin or company views, drafts,
+and pending writes defer the switch. Tablets on a release from before the updater
+was introduced acquire it on their next normal online opening.
+
+When publishing shell changes, use a new matching `BUILD` in `app.js` and `sw.js`,
+and put that version in both script URLs in `index.html`. Run `node --test` before
+deploying to check that the page and its offline cache agree.
 
 ## The schedule updates itself
 

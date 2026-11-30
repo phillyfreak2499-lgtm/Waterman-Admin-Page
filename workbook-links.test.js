@@ -111,7 +111,7 @@ test('the Admin client confirms the server result and keeps rejected links out o
   const c=vm.createContext({SETTINGS:{'link.banking':url('old'),'link.schedule':'untouched'},
     active:null,syncOn:()=>true,cacheSettings:v=>{cache=v;},CONFIG:{sync:{url:'script'}},getWho:()=>'admin',
     fetch:async(u,o)=>{payload=JSON.parse(o.body);return {ok:true,json:async()=>response};}});
-  vm.runInContext(app.slice(app.indexOf('async function saveSettings('),app.indexOf('function buildGate(')),c);
+  vm.runInContext(app.slice(app.indexOf('let deckWritesInFlight'),app.indexOf('function buildGate(')),c);
   const changed={...c.SETTINGS,'link.banking':url('dec')};
   assert.equal((await c.saveSettings(changed)).error,'Wrong workbook'); assert.equal(cache,undefined);
   assert.deepEqual(payload.settings,{'link.banking':url('dec')});

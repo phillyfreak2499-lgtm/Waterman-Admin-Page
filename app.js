@@ -15,7 +15,7 @@
    employee never has to pick their store twice.
    ===================================================================== */
 
-const BUILD = "2026-11-30-store-reminders";
+const BUILD = "2026-11-30-tablet-updates";
 
 const CONFIG = {
   // Set to false to let anyone straight in without a code.
@@ -608,6 +608,12 @@ async function loadSettings(){
   }catch(e){ return "offline"; }
 }
 
+let deckWritesInFlight = 0;
+async function sendDeckWrite(url, options){
+  ++deckWritesInFlight;
+  try{ return await fetch(url, options); }
+  finally{ --deckWritesInFlight; }
+}
 async function saveSettings(map){
   const payload = {};
   for(const key of new Set([...Object.keys(SETTINGS), ...Object.keys(map)])){
@@ -623,7 +629,7 @@ async function saveSettings(map){
   };
   if(!syncOn()) return local("local");
   try{
-    const r = await fetch(CONFIG.sync.url, {
+    const r = await sendDeckWrite(CONFIG.sync.url, {
       method: "POST",
       headers: { "Content-Type": "text/plain;charset=utf-8" },
       body: JSON.stringify({ kind: "settings", settings: payload, by: getWho() || "admin" })
@@ -1774,7 +1780,7 @@ async function renderTasks(){
 
     $("ntSend").disabled = true;
     try{
-      await fetch(CONFIG.sync.url, {
+      await sendDeckWrite(CONFIG.sync.url, {
         method: "POST",
         headers: { "Content-Type": "text/plain;charset=utf-8" },
         body: JSON.stringify({ kind: "task", title: title, detail: $("ntDetail").value.trim(),
@@ -1848,7 +1854,7 @@ async function renderTasks(){
     close.addEventListener("click", async () => {
       close.disabled = true;
       try{
-        await fetch(CONFIG.sync.url, {
+        await sendDeckWrite(CONFIG.sync.url, {
           method: "POST",
           headers: { "Content-Type": "text/plain;charset=utf-8" },
           body: JSON.stringify({ kind: "task_close", id: t.id, by: $("ntBy").value.trim() })
@@ -2195,7 +2201,7 @@ async function saveNote(){
   $("noteSaved").textContent = "Saved on this tablet";
   if(syncOn()){
     try{
-      const r = await fetch(CONFIG.sync.url, {
+      const r = await sendDeckWrite(CONFIG.sync.url, {
         method: "POST",
         headers: { "Content-Type": "text/plain;charset=utf-8" },
         body: JSON.stringify({ kind: "note", date: iso, store: active.name, text: text, by: rec.by })
@@ -2292,7 +2298,7 @@ async function togglePushed(t){
 
   if(syncOn()){
     try{
-      fetch(CONFIG.sync.url, {
+      sendDeckWrite(CONFIG.sync.url, {
         method: "POST",
         headers: { "Content-Type": "text/plain;charset=utf-8" },
         body: JSON.stringify({ date: todayISO(), store: active.name, task: "push:" + t.id,
@@ -2419,7 +2425,7 @@ function dmToggle(store, taskId){
   if(syncOn()){
     const t = DM_TASKS.find(x => x.id === taskId);
     try{
-      fetch(CONFIG.sync.url, {
+      sendDeckWrite(CONFIG.sync.url, {
         method: "POST",
         headers: { "Content-Type": "text/plain;charset=utf-8" },
         body: JSON.stringify({ date: iso, store: store, task: taskId,
@@ -3393,10 +3399,11 @@ function enforceNightlyLogout(){
   armCutoffTimer();
 }
 function fetchWithTimeout(url, ms, options){
-  if(typeof AbortController === "undefined") return fetch(url, options);
+  const send = options?.method === "POST" ? sendDeckWrite : fetch;
+  if(typeof AbortController === "undefined") return send(url, options);
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), ms);
-  return fetch(url, { ...options, signal: ctrl.signal }).finally(() => clearTimeout(timer));
+  return send(url, { ...options, signal: ctrl.signal }).finally(() => clearTimeout(timer));
 }
 async function readJsonOk(res){
   if(!res || !res.ok) return null;
@@ -3537,11 +3544,74 @@ loadPace();
    the device so a dropped connection doesn't take the checklists down with it. The
    registration is best-effort — it does nothing when the site is opened as a preview
    rather than served from its own origin. */
-if("serviceWorker" in navigator && location.protocol.startsWith("http")){
-  window.addEventListener("load", () => {
-    navigator.serviceWorker.register("sw.js").catch(() => {});
+function startDeckUpdates(){
+  const workers = navigator.serviceWorker;
+  let registration, checking = false, pending = false, reloading = false;
+  let lastActivity = Date.now(), lastCheck = 0, retryTimer;
+
+  function applyWhenIdle(){
+    clearTimeout(retryTimer);
+    if(!pending || reloading || document.hidden || !navigator.onLine) return;
+    const note = $("noteText").value.trim();
+    const draft = active && note !== (localNote(active.name, todayISO())?.text || "");
+    const enteringCode = Array.from(document.querySelectorAll("#gate input")).some(el => el.value && el.getClientRects().length);
+    if(Date.now() - lastActivity < 15000 || deckWritesInFlight || draft || enteringCode ||
+       document.querySelector("#viewer.on, #admin.on, #dist.on, #whoAsk.on")){
+      retryTimer = setTimeout(applyWhenIdle, 5000);
+      return;
+    }
+    reloading = true;
+    location.reload();
+  }
+  function receivedBuild(build){
+    pending = !!build && build !== BUILD;
+    applyWhenIdle();
+  }
+  function askWorker(){
+    workers?.controller?.postMessage({type:"ops-deck-build"});
+  }
+  async function check(){
+    if(document.hidden || !navigator.onLine || checking) return;
+    applyWhenIdle();
+    if(reloading || Date.now() - lastCheck < 15000) return;
+    checking = true;
+    lastCheck = Date.now();
+    try{
+      if(workers && !registration){
+        try{ registration = await workers.register("sw.js", {updateViaCache:"none"}); }
+        catch(e){ registration = await workers.getRegistration(); }
+      }
+      if(registration){
+        askWorker();
+        await registration.update();
+        askWorker();
+      }else if(!workers?.controller){
+        // Browsers without an installed worker can still update an open page.
+        const res = await fetchWithTimeout("./index.html?deck-update", 20000, {cache:"no-store"});
+        if(res.ok){
+          const html = new DOMParser().parseFromString(await res.text(), "text/html");
+          const script = html.querySelector('script[src^="app.js?v="]');
+          if(script) receivedBuild(new URL(script.getAttribute("src"), location.href).searchParams.get("v"));
+        }
+      }
+    }catch(e){ /* Retry on wake, reconnect, or the next interval. */ }
+    finally{ checking = false; }
+  }
+  for(const event of ["pointerdown","keydown","input","wheel","touchstart"]){
+    document.addEventListener(event, () => { lastActivity = Date.now(); }, {capture:true,passive:true});
+  }
+  workers?.addEventListener("message", e => {
+    if(e.source === workers.controller && e.data?.type === "ops-deck-build") receivedBuild(e.data.build);
   });
+  workers?.addEventListener("controllerchange", askWorker);
+  askWorker();
+  check();
+  setInterval(check, 5 * 60 * 1000);
+  document.addEventListener("visibilitychange", check);
+  window.addEventListener("pageshow", check);
+  window.addEventListener("online", () => { lastCheck = 0; check(); });
 }
+if(location.protocol.startsWith("http")) startDeckUpdates();
 
 let installEvent = null;
 window.addEventListener("beforeinstallprompt", e => {
