@@ -110,7 +110,7 @@ test("manual set and clear from an old tablet cannot write any of the five daily
   vm.runInContext(backend,s);
   s.json_=x=>x;
   const rows=[];
-  s.ticksSheet_=()=>({appendRow:row=>rows.push(row)});
+  s.appendTick_=row=>rows.push(row);
   const post=(task,action)=>s.doPost({postData:{contents:JSON.stringify({
     date:"2026-11-30",store:"Allen",task,action
   })}});

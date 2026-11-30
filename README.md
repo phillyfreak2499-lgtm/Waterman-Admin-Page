@@ -329,8 +329,12 @@ recorded, days with activity, per-store counts, log size, and whether the schedu
 workbook, EOD workbook and each connected form could actually be read. It reports what it
 *failed* to do as loudly as what worked, because a silent failure is the expensive kind.
 
-`archiveOldTicks()` moves rows older than six months to a `Ticks Archive` tab when the
-log gets long. The self-check tells you when that's worth doing.
+Run `installTickRetention()` once in the bound Apps Script project. During the
+3 a.m. Central hour each day, it moves ticks recorded more than one calendar
+month ago to the protected **Ticks Archive** tab. The cutoff day stays in
+**Ticks**. History reports and open manager tasks read both tabs in their
+original order, including later clears and backdated supply or DM entries.
+Run `runDailyTickRetention()` to perform the same cleanup immediately.
 
 ## Connection check
 

@@ -126,41 +126,6 @@ function asISO_(v) {
   return isNaN(d.getTime()) ? s : isoDate_(d);
 }
 
-/* ---------------------------------------------------------------------------
-   READING THE LOG WITHOUT READING ALL OF IT
-   Ticks are appended as they happen and never edited, so the Date column is sorted.
-   Rather than pull the whole history into memory on every request — fine at six rows,
-   fatal at twenty thousand — binary-search both ends of the range and read only that
-   slice. On a year of data this is ~2,000 cells instead of ~140,000.
-
-   ASSUMPTION, worth knowing: the log is *nearly* sorted. A row can only land out of
-   position by as much as a device clock is wrong, because the date is written at the
-   moment of the tick — hours at worst, never days.
-   Measured: at eleven stores, LOOKBACK_ROWS = 250 finds a row written up to five days
-   out of position, and misses one written six days late. That is a wide margin over
-   anything clock skew can produce.
-   What would break it is bulk-inserting or hand-reordering old rows in the sheet. Don't
-   do that; append-only is what keeps this fast. Sorting by date is always safe.
-   --------------------------------------------------------------------------- */
-var LOOKBACK_ROWS = 250;
-
-/** Exact first row whose date is >= iso, or lastRow+1 if there is none. */
-function lowerBound_(sh, iso) {
-  var last = sh.getLastRow();
-  if (last < 2) return 2;
-  var lo = 2, hi = last, ans = last + 1;
-  while (lo <= hi) {
-    var mid = Math.floor((lo + hi) / 2);
-    var v = asISO_(sh.getRange(mid, 2).getValue());
-    if (v >= iso) { ans = mid; hi = mid - 1; } else { lo = mid + 1; }
-  }
-  return ans;
-}
-
-/** Kept for archiveOldTicks, which wants the padded start. */
-function firstRowOnOrAfter_(sh, iso) {
-  return Math.max(2, lowerBound_(sh, iso) - LOOKBACK_ROWS);
-}
 
 function nextDay_(iso) {
   var d = new Date(iso + 'T00:00:00Z');
@@ -168,25 +133,37 @@ function nextDay_(iso) {
   return d.toISOString().slice(0, 10);
 }
 
-/**
- * Rows of the tick log covering [from, to], as raw arrays.
- * Both ends are found by binary search and padded by LOOKBACK_ROWS, so a row written
- * slightly out of order still gets picked up, and a one-day query reads a few hundred
- * cells instead of the entire history.
- */
+// Release the shared lock after the snapshot; date filtering needs no lock.
 function rowsInRange_(from, to) {
-  var sh = ticksSheet_();
-  var last = sh.getLastRow();
-  if (last < 2) return [];
+  var rows = withTickLock_(function() {
+    var maxDate = PropertiesService.getScriptProperties().getProperty('TICKS_ARCHIVE_MAX_DATE');
+    var archive = !maxDate || from <= maxDate ? ss_().getSheetByName('Ticks Archive') : null;
+    var older = archive ? archive.getDataRange().getValues().slice(1) : [];
+    return older.concat(ticksSheet_().getDataRange().getValues().slice(1));
+  });
+  var dates = Object.create(null);
+  return rows.filter(function(row) {
+    var date = tickBusinessDate_(row[1],dates);
+    return date && date >= from && date <= to;
+  });
+}
 
-  var start = Math.max(2, lowerBound_(sh, from) - LOOKBACK_ROWS);
-  var end = Math.min(last, lowerBound_(sh, nextDay_(to)) - 1 + LOOKBACK_ROWS);
-  if (start > end) return [];
+function tickBusinessDate_(value, dates) {
+  if (!(value instanceof Date)) return asISO_(value);
+  var key = value.getTime();
+  return dates[key] || (dates[key] = asISO_(value));
+}
 
-  var values = sh.getRange(start, 1, end - start + 1, 7).getValues();
-  return values.filter(function (r) {
-    var d = asISO_(r[1]);
-    return d >= from && d <= to;
+function withTickLock_(work) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try { return work(); } finally { lock.releaseLock(); }
+}
+
+function appendTick_(fields) {
+  withTickLock_(function() {
+    ticksSheet_().appendRow([new Date()].concat(fields));
+    SpreadsheetApp.flush();
   });
 }
 
@@ -295,8 +272,8 @@ function doPost(e) {
     if (TASK_IDS.indexOf(b.task) >= 0) {
       return json_({ ok:false, error:'Daily completion comes from the form submission or dated workbook initials.' });
     }
-    ticksSheet_().appendRow([
-      new Date(), String(b.date), String(b.store), String(b.task),
+    appendTick_([
+      String(b.date), String(b.store), String(b.task),
       String(b.label || ''), String(b.by || ''),
       b.action === 'clear' ? 'clear' : 'set'
     ]);
@@ -823,7 +800,7 @@ function weeklySelfCheck() {
   lines.push('DEPENDENCIES');
   var totalRows = 0;
   try { totalRows = ticksSheet_().getLastRow() - 1; } catch (e) {}
-  lines.push('  Log size: ' + totalRows + ' rows' + (totalRows > 15000 ? '   <-- consider running archiveOldTicks()' : ''));
+  lines.push('  Active tick log: ' + totalRows + ' rows');
 
   var checks = [
     ['Schedule workbook', function () { var r = readSchedule_(); return r.ok ? Object.keys(r.periods).length + ' periods' : r.error; }],
@@ -848,31 +825,81 @@ function weeklySelfCheck() {
   MailApp.sendEmail(to, 'Ops Deck self-check — ' + end, lines.join('\n'));
 }
 
-/**
- * Move ticks older than `keepMonths` to an archive tab. Run by hand, or add a monthly
- * trigger. The company view only ever looks back a month or so, so nothing is lost.
- */
+// Clamp the day to the end of the target calendar month, including leap years.
+function tickCutoff_(today, months) {
+  if (!Number.isInteger(months) || months < 1) throw Error('Retention must be at least one calendar month.');
+  var parts = today.split('-').map(Number);
+  var end = new Date(Date.UTC(parts[0],parts[1]-months,0));
+  end.setUTCDate(Math.min(parts[2],end.getUTCDate()));
+  return end.toISOString().slice(0,10);
+}
+
 function archiveOldTicks(keepMonths) {
-  keepMonths = keepMonths || 6;
-  var cut = new Date();
-  cut.setMonth(cut.getMonth() - keepMonths);
-  var cutISO = isoDate_(cut);
+  var zone = 'America/Chicago', today = Utilities.formatDate(new Date(),zone,'yyyy-MM-dd');
+  var cutoff = tickCutoff_(today,typeof keepMonths === 'number' ? keepMonths : 1);
+  var midnight = Utilities.parseDate(cutoff,zone,'yyyy-MM-dd').getTime();
+  return withTickLock_(function() {
+    var sh = ticksSheet_(), rows = sh.getDataRange().getValues(), header = rows.shift();
+    // A successful cut followed by an interruption can leave blank leading rows.
+    var blanks = 0;
+    while (blanks < rows.length && rows[blanks].every(function(v){return v === '';})) blanks++;
+    if (blanks) {
+      if (!sh.getRange(2,1,blanks,header.length).isBlank()) throw Error('Unexpected content in leading tick rows.');
+      sh.deleteRows(2,blanks);
+      rows = rows.slice(blanks);
+      SpreadsheetApp.flush();
+    }
+    // Move a prefix in original append order. Business dates may be backdated.
+    var count = 0;
+    while (count < rows.length) {
+      var stamp = rows[count][0];
+      if (!(stamp instanceof Date) || isNaN(stamp.getTime())) throw Error('Check Recorded in Ticks row '+(count+2)+'.');
+      if (stamp.getTime() >= midnight) break;
+      count++;
+    }
+    if (!count) return 'No ticks to archive before '+cutoff+'.';
+    var archive = tab_('Ticks Archive',header);
+    if (JSON.stringify(archive.getRange(1,1,1,header.length).getValues()[0]) !== JSON.stringify(header))
+      throw Error('The tick archive header does not match the active log.');
+    if (!archive.getProtections(SpreadsheetApp.ProtectionType.SHEET).length) {
+      var protection = archive.protect().setDescription('Ops Deck historical tick log');
+      protection.addEditor(Session.getEffectiveUser());
+      protection.removeEditors(protection.getEditors());
+      if (protection.canDomainEdit()) protection.setDomainEdit(false);
+    }
+    var destRow = archive.getLastRow()+1;
+    var extra = destRow+count-1-archive.getMaxRows();
+    if (extra > 0) archive.insertRowsAfter(archive.getMaxRows(),extra);
+    var block = rows.slice(0,count), dates = Object.create(null);
+    var props = PropertiesService.getScriptProperties();
+    var maxDate = props.getProperty('TICKS_ARCHIVE_MAX_DATE') || '';
+    function include(row) {
+      var date = tickBusinessDate_(row[1],dates);
+      if (date > maxDate) maxDate = date;
+    }
+    if (!maxDate && destRow > 2) archive.getDataRange().getValues().slice(1).forEach(include);
+    block.forEach(include);
+    // Publish before the cut so a retry never skips records that already moved.
+    props.setProperty('TICKS_ARCHIVE_MAX_DATE',maxDate);
+    var source = sh.getRange(2,1,count,header.length);
+    var target = archive.getRange(destRow,1,count,header.length);
+    source.moveTo(target);
+    SpreadsheetApp.flush();
+    if (JSON.stringify(target.getValues()) !== JSON.stringify(block) || !source.isBlank())
+      throw Error('Check the moved tick rows before compacting the active tab.');
+    sh.deleteRows(2,count);
+    SpreadsheetApp.flush();
+    return 'Archived '+count+' ticks recorded before '+cutoff+'.';
+  });
+}
 
-  var sh = ticksSheet_();
-  var last = sh.getLastRow();
-  if (last < 2) return 'Nothing to archive.';
+function runDailyTickRetention() {
+  console.log(archiveOldTicks(1));
+}
 
-  var end = firstRowOnOrAfter_(sh, cutISO) + LOOKBACK_ROWS;   // undo the safety look-back
-  if (end <= 2) return 'Nothing older than ' + cutISO + '.';
-  var count = Math.min(end, last + 1) - 2;
-  if (count < 1) return 'Nothing older than ' + cutISO + '.';
-
-  var arch = tab_('Ticks Archive', ['Recorded','Date','Store','Task','Label','By','Action']);
-  var block = sh.getRange(2, 1, count, 7).getValues();
-  arch.getRange(arch.getLastRow() + 1, 1, count, 7).setValues(block);
-  sh.deleteRows(2, count);
-  cacheBust_();
-  return 'Archived ' + count + ' rows older than ' + cutISO + '.';
+function installTickRetention() {
+  var present = ScriptApp.getProjectTriggers().some(function(t){return t.getHandlerFunction() === 'runDailyTickRetention';});
+  if (!present) ScriptApp.newTrigger('runDailyTickRetention').timeBased().inTimezone('America/Chicago').atHour(3).everyDays(1).create();
 }
 
 function nudgeMorning() { sendNudge_('morning', ['opening', 'bankAM']); }
