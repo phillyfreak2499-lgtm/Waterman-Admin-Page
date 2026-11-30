@@ -14,7 +14,16 @@ class Sheet {
   getLastRow(){return this.rows.length;}
   getMaxRows(){return this.capacity;}
   insertRowsAfter(_last,extra){this.capacity+=extra;}
-  getProtections(){return [{}];}
+  getProtections(){return this.protection ? [this.protection] : [];}
+  protect(){
+    let editors=['former editor'],domain=true;
+    this.protection={
+      setDescription(description){this.description=description;},
+      getEditors:()=>editors,removeEditors:users=>{editors=editors.filter(user=>!users.includes(user));},
+      canDomainEdit:()=>domain,setDomainEdit:value=>{domain=value;}
+    };
+    return this.protection;
+  }
   deleteRows(start,n){
     if(this.interrupt){this.interrupt=false;throw Error('Interrupted after cut');}
     this.rows.splice(start-1,n);
@@ -66,6 +75,9 @@ test('retention preserves duplicate events, cross-sheet clears, backdated rows a
   const all=()=>s.rowsInRange_('2026-08-01','2026-11-30');
   const before=JSON.stringify(all());
   assert.match(s.archiveOldTicks(),/Archived 3/);
+  assert.equal(archive.protection.description,'Ops Deck historical tick log');
+  assert.deepEqual(archive.protection.getEditors(),[]);
+  assert.equal(archive.protection.canDomainEdit(),false);
   assert.deepEqual(archive.rows.slice(1),[old,old,late]);
   assert.deepEqual(active.rows.slice(1),[cutoff,clear]);
   assert.equal(JSON.stringify(all()),before);

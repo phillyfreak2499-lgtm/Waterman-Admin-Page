@@ -861,12 +861,11 @@ function archiveOldTicks(keepMonths) {
     var archive = tab_('Ticks Archive',header);
     if (JSON.stringify(archive.getRange(1,1,1,header.length).getValues()[0]) !== JSON.stringify(header))
       throw Error('The tick archive header does not match the active log.');
-    if (!archive.getProtections(SpreadsheetApp.ProtectionType.SHEET).length) {
-      var protection = archive.protect().setDescription('Ops Deck historical tick log');
-      protection.addEditor(Session.getEffectiveUser());
-      protection.removeEditors(protection.getEditors());
-      if (protection.canDomainEdit()) protection.setDomainEdit(false);
-    }
+    // The workbook owner runs retention and keeps edit access automatically.
+    var protection = archive.getProtections(SpreadsheetApp.ProtectionType.SHEET)[0] || archive.protect();
+    protection.setDescription('Ops Deck historical tick log');
+    protection.removeEditors(protection.getEditors());
+    if (protection.canDomainEdit()) protection.setDomainEdit(false);
     var destRow = archive.getLastRow()+1;
     var extra = destRow+count-1-archive.getMaxRows();
     if (extra > 0) archive.insertRowsAfter(archive.getMaxRows(),extra);
