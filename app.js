@@ -15,7 +15,7 @@
    employee never has to pick their store twice.
    ===================================================================== */
 
-const BUILD = "2026-11-30-daily-sources";
+const BUILD = "2026-11-30-automatic-status";
 
 const CONFIG = {
   // Set to false to let anyone straight in without a code.
@@ -435,18 +435,18 @@ async function refreshStoreChecklists(){
   checklistSnapshot = {key:dayKey(), tasks:data ? data.tasks : [], coverage:initials?.coverage,
     records:Object.assign({}, records, initials?.days[date]?.[store])};
   if(cacheDailyLinks(initials?.dailyLinks)){ render(); return; }
-  DAILY_AUTO.forEach(paintTask);
+  document.querySelectorAll(".daily-status[data-task]").forEach(el => {
+    paintDailyStatus(el, el.dataset.task, checklistSnapshot.records[el.dataset.task]);
+  });
+  document.querySelectorAll("#deckDaily .tile").forEach(tile => {
+    const statuses = Array.from(tile.querySelectorAll(".daily-status"));
+    tile.classList.toggle("done", statuses.length > 0 && statuses.every(el => el.classList.contains("complete")));
+  });
   renderBrief();
   tick();
 }
 function loadDone(){
   return checklistDay(localDayFor(active.name, todayISO()), checklistSnapshot?.key === dayKey() ? checklistSnapshot.records : {});
-}
-function saveDone(o){
-  // Keep historical manual entries intact for the tick-versus-form comparison.
-  const stored = localDayFor(active.name, todayISO());
-  for(const id of DAILY_AUTO){ delete o[id]; if(stored[id]) o[id] = stored[id]; }
-  try{ localStorage.setItem(dayKey(), JSON.stringify(o)); }catch(e){}
 }
 function storeChecklistLabel(id, rec){
   if(!checklistSnapshot || checklistSnapshot.key !== dayKey()) return "Checking…";
@@ -475,10 +475,6 @@ function doneAt(id){
   const d = new Date(rec.at || rec);
   return d.toLocaleTimeString([], {hour:"numeric", minute:"2-digit"});
 }
-function doneBy(id){
-  const rec = loadDone()[id];
-  return (rec && rec.by) || "";
-}
 
 /* ---- who is on the tablet right now ---- */
 function whoKey(){ return "wg-ops-who-" + active.name + "-" + todayISO(); }
@@ -503,85 +499,24 @@ function askWho(taskId){
   if(!crew.length) $("whoOther").focus();
 }
 
-function toggleTask(id){
-  if(DAILY_AUTO.includes(id)) return;
-  const o = loadDone();
-  if(o[id]){ commitTask(id); return; }        // untick needs no name
-  if(!getWho()){ askWho(id); return; }
-  commitTask(id);
-}
-
-/* Two taps on the same box inside this window are one tap that bounced. */
-const TAP_GUARD_MS = 600;
-const lastTap = {};
-
 function commitTask(id){
-  if(DAILY_AUTO.includes(id)) return;
   if(String(id).indexOf("push:") === 0){
     const t = PUSHED.find(x => ("push:" + x.id) === id);
     if(t) togglePushed(t);
-    return;
-  }
-  if(id === "supply"){
+  } else if(id === "supply"){
     toggleSupply();
-    return;
   }
-
-  const now = Date.now();
-  if(lastTap[id] && now - lastTap[id] < TAP_GUARD_MS) return;
-  lastTap[id] = now;
-
-  const o = loadDone();
-  let action;
-  if(o[id]){ delete o[id]; action = "clear"; }
-  else { o[id] = { at: new Date().toISOString(), by: getWho() }; action = "set"; }
-  saveDone(o);
-
-  paintTask(id);            // the box changes now, whatever else happens next
-  pushTick(id, action);
-  safe("redraw", render);
 }
 
-/* Update just this checkbox, straight from stored state. No dependencies. */
-function paintTask(id){
-  const done = loadDone();
-  const on = !!done[id];
-  const t = TASKS.find(x => x.id === id);
-  document.querySelectorAll('.chk[data-task="' + id + '"]').forEach(b => {
-    b.setAttribute("aria-pressed", on ? "true" : "false");
-    const lbl = b.querySelector(".lbl");
-    if(lbl){
-      const by = doneBy(id);
-      lbl.textContent = DAILY_AUTO.includes(id) ? storeChecklistLabel(id, done[id]) :
-        on ? ((doneAt(id) || "Done") + (by ? " · " + by : "")) : (t ? t.short : "Done");
-      if(DAILY_AUTO.includes(id)) b.setAttribute("aria-label", t.full + " — " + lbl.textContent);
-    }
-    const tile = b.closest(".tile");
-    if(tile){
-      const mine = TASKS.filter(x => x.module === (t && t.module));
-      tile.classList.toggle("done", mine.length > 0 && mine.every(x => done[x.id]));
-    }
-  });
+function paintDailyStatus(el, id, record){
+  const shift = id === "bankAM" ? "AM · " : id === "bankPM" ? "PM · " : "";
+  const message = shift + storeChecklistLabel(id, record);
+  if(el.textContent !== message) el.textContent = message;
+  el.classList.toggle("complete", !!record);
 }
 
 /* ---- shared tick log (optional) ---- */
 function syncOn(){ return !!(CONFIG.sync && CONFIG.sync.url); }
-function pushTick(taskId, action){
-  if(!syncOn()) return;
-  const task = TASKS.find(t => t.id === taskId);
-  const body = {
-    date: todayISO(), store: active.name, task: taskId,
-    label: task ? task.full : taskId, by: getWho(), action: action,
-    at: new Date().toISOString()
-  };
-  try{
-    fetch(CONFIG.sync.url, {
-      method: "POST",
-      headers: { "Content-Type": "text/plain;charset=utf-8" }, // keeps the request preflight-free
-      body: JSON.stringify(body)
-    }).catch(() => {});   // a store with no signal still ticks locally
-  }catch(e){}
-}
 
 /* LINK OVERRIDES
    The admin page saves module links to the shared log, so swapping the EOD workbook
@@ -818,6 +753,7 @@ function tileFor(m, href = m.internal ? "" : linkFor(m.key)){
 
   const wrap = document.createElement("div");
   wrap.className = "tile" + (unset ? " unset" : "") + (allDone ? " done" : "");
+  const dated = m.key === "banking" || m.key === "eod";
 
   const embeds = href && isEmbeddable(href);
   const main = document.createElement((href && !embeds) ? "a" : "button");
@@ -828,10 +764,10 @@ function tileFor(m, href = m.internal ? "" : linkFor(m.key)){
     main.addEventListener("click",
       m.internal ? openSched
       : embeds ? () => openViewer(m.title, href, (mine[0] || {}).id)
+      : dated && syncOn() ? () => { say("Checking today's workbook link."); loadSettings(); }
       : () => say(m.title + " isn't linked yet — send Zach the Google Form or Sheet link."));
   }
-  const dated = m.key === "banking" || m.key === "eod";
-  const goLabel = dated && !href && syncOn() ? (dailyLinks?.date === todayISO() ? "No workbook for today" : "Checking today’s workbook…")
+  const goLabel = dated && !href && syncOn() ? (dailyLinks?.date === todayISO() ? "No workbook for today" : "Check today’s workbook link")
     : m.internal ? "View schedule →"
     : !href ? "Link not set yet"
     : embeds ? "Open here →" : "Open →";
@@ -853,25 +789,12 @@ function tileFor(m, href = m.internal ? "" : linkFor(m.key)){
     const row = document.createElement("div");
     row.className = "tile-checks";
     mine.forEach(t => {
-      const b = document.createElement("button");
-      b.type = "button";
-      b.className = "chk";
-      b.dataset.task = t.id;
-      const on = !!done[t.id];
-      b.setAttribute("aria-pressed", on ? "true" : "false");
-      b.setAttribute("aria-label", t.full + (on ? " — done" : " — not done yet"));
-      b.innerHTML = '<span class="box">' + TICK + '</span><span class="lbl"></span>';
-      const by = doneBy(t.id);
-      const label = b.querySelector(".lbl");
-      if(DAILY_AUTO.includes(t.id)){
-        b.disabled = true;
-        label.textContent = storeChecklistLabel(t.id, done[t.id]);
-        b.setAttribute("aria-label", t.full + " — " + label.textContent);
-      } else {
-        label.textContent = on ? ((doneAt(t.id) || "Done") + (by ? " · " + by : "")) : t.short;
-        b.addEventListener("click", () => toggleTask(t.id));
-      }
-      row.appendChild(b);
+      const status = document.createElement("span");
+      status.className = "daily-status";
+      status.dataset.task = t.id;
+      status.setAttribute("role", "status");
+      paintDailyStatus(status,t.id,done[t.id]);
+      row.appendChild(status);
     });
     wrap.appendChild(row);
   }
@@ -890,7 +813,7 @@ function tileFor(m, href = m.internal ? "" : linkFor(m.key)){
     b.querySelector(".lbl").textContent = on
       ? ("Submitted" + (when ? " · " + when : "") + (supplyRec.by ? " · " + supplyRec.by : ""))
       : "Mark submitted";
-    b.addEventListener("click", () => toggleTask("supply"));
+    b.addEventListener("click", toggleSupply);
     row.appendChild(b);
     wrap.appendChild(row);
   }
@@ -2403,7 +2326,7 @@ function embedURL(url){
   return url + (url.includes("?") ? "&" : "?") + "embedded=true";
 }
 
-let viewerTask = null;      // task id to offer a tick for on close
+let viewerTask = null;
 
 function openViewer(title, url, taskId){
   if(!url){ say(title + " isn't linked yet."); return; }
@@ -2414,13 +2337,6 @@ function openViewer(title, url, taskId){
   $("vwOut").href = url;
   $("vwFrame").src = embedURL(url);
 
-  const foot = $("vwFoot");
-  if(viewerTask && !DAILY_AUTO.includes(viewerTask) && active && !loadDone()[viewerTask]){
-    $("vwAsk").textContent = "When the form says your response is recorded, tick it off here.";
-    foot.style.display = "";
-  } else {
-    foot.style.display = "none";
-  }
   $("viewer").classList.add("on");
 }
 
@@ -2989,7 +2905,7 @@ function renderSupply(){
   acts.appendChild(a);
   const mark = document.createElement("button");
   mark.type = "button"; mark.className = "btn ghost"; mark.textContent = "Mark submitted";
-  mark.addEventListener("click", () => toggleTask("supply"));
+  mark.addEventListener("click", toggleSupply);
   acts.appendChild(mark);
   slot.appendChild(box);
 }
@@ -3288,12 +3204,6 @@ $("admCancel").addEventListener("click", () => {
 });
 $("admClose").addEventListener("click", closeAdmin);
 $("vwClose").addEventListener("click", closeViewer);
-$("vwSkip").addEventListener("click", closeViewer);
-$("vwDone").addEventListener("click", () => {
-  const t = viewerTask;
-  closeViewer();
-  if(t && active && !loadDone()[t]) toggleTask(t);
-});
 $("installBtn").addEventListener("click", async () => {
   if(!installEvent) return;
   installEvent.prompt();

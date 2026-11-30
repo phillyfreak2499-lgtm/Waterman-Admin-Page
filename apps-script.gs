@@ -292,6 +292,9 @@ function doPost(e) {
     if (!b.date || !b.store || !b.task) {
       return json_({ ok: false, error: 'date, store and task are required' });
     }
+    if (TASK_IDS.indexOf(b.task) >= 0) {
+      return json_({ ok:false, error:'Daily completion comes from the form submission or dated workbook initials.' });
+    }
     ticksSheet_().appendRow([
       new Date(), String(b.date), String(b.store), String(b.task),
       String(b.label || ''), String(b.by || ''),

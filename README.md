@@ -44,9 +44,9 @@ All six tiles are live. The links live in the `CONFIG` block near the top of the
 | Work Schedule | Native — rendered from embedded data, no link needed |
 | Saturday Workshop | Google Form — "26 Weekly Training Recap" |
 
-## Daily check-off
+## Daily completion
 
-Each daily tile carries a tick box. The day runs the way the stores actually run it:
+Each daily tile shows its status automatically.
 
 | Task | When |
 |---|---|
@@ -56,15 +56,15 @@ Each daily tile carries a tick box. The day runs the way the stores actually run
 | Closing checklist | Afternoon |
 | Banking — afternoon entry | Afternoon |
 
-Ticking one stamps the time. The band at the top shows how many of the five are done
-and names what's still open. State is keyed to store + calendar date, so it clears
-itself overnight — a new shift opens to a clean list.
+The band at the top shows how many of the five are done for the store and
+business date. Opening and closing use the Google submission timestamp.
+Banking and EOD use the initials on the dated store row. The banking and EOD
+tiles open the workbooks that supply today's checks, including when Admin has
+already saved a link for the next month or sales period.
 
 Shift hours are configurable in `CONFIG.hours` (`amEnds`, `pmStarts`, 24-hour clock).
 
-When someone ticks their first task of the day, the deck asks who they are and offers
-the initials of whoever is scheduled at that store today — pulled from the embedded
-schedule. It remembers the answer for the rest of the day and stamps every tick with it.
+Supply orders and tasks assigned by a manager still accept manual completion.
 
 ## The shared tick log
 
@@ -82,16 +82,8 @@ what they actually did. It says so on screen rather than pretending the grid is 
    ("Anyone" is required — store tablets aren't signed in to Google.)
 4. Copy the `/exec` URL into `CONFIG.sync.url` in `index.html`, redeploy the site.
 
-Each tick then posts store, task, initials and timestamp to that sheet, and the
-district view reads the day back out of it. Ticking still works with no signal or a
-bad URL — the tablet keeps its own copy either way, so a store is never blocked.
-
-### What the grid does and doesn't prove
-
-A dash means nobody ticked it. That is not the same as the work not being done, and
-the deck doesn't pretend otherwise. For the three Google Forms, the response sheet
-remains the real record of submission — the tick is a convenience, not evidence.
-Banking and EOD are the two where the tick is the only signal you have.
+The log keeps historical manual entries. The daily grid uses the forms and
+workbooks. It shows **Unable to verify** when a source cannot be read.
 
 ## Signing in
 
@@ -150,8 +142,7 @@ It needs the shared tick log to see more than one tablet — see below.
 
 Tap the Opening Checklist, Closing Checklist or Saturday Workshop and the form loads
 **inside** the deck — same page, no tab-hopping, and on an installed tablet you never
-leave the app. When the form confirms your response, a bar at the bottom offers to tick
-it off, so submitting and ticking are one motion instead of two.
+leave the app. Closing the opening or closing form refreshes its status.
 
 The DM's Store Visit Checklist works the same way.
 

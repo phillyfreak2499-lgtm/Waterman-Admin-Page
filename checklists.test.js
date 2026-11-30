@@ -104,3 +104,21 @@ test("dated initials credit both banking tasks, and only the correct EOD weekday
   assert.equal(data.days[iso].Allen.eod.by,"AB");
   assert.equal(data.days[iso].Allen.bankPM.at,undefined);
 });
+
+test("manual set and clear from an old tablet cannot write any of the five daily tasks",()=>{
+  const s=vm.createContext({Date});
+  vm.runInContext(backend,s);
+  s.json_=x=>x;
+  const rows=[];
+  s.ticksSheet_=()=>({appendRow:row=>rows.push(row)});
+  const post=(task,action)=>s.doPost({postData:{contents:JSON.stringify({
+    date:"2026-11-30",store:"Allen",task,action
+  })}});
+  for(const task of ["opening","closing","bankAM","bankPM","eod"]){
+    for(const action of ["set","clear"]) assert.equal(post(task,action).ok,false);
+  }
+  assert.equal(rows.length,0);
+  assert.equal(post("supply","set").ok,true);
+  assert.equal(post("push:example","set").ok,true);
+  assert.equal(rows.length,2);
+});
