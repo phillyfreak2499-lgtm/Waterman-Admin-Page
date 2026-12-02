@@ -1,5 +1,5 @@
 /* Install the complete release before handing any tablet its new shell. */
-const BUILD = '2026-11-30-tablet-updates';
+const BUILD = '2026-12-02-assistant-manager-calendar';
 const CACHE = 'ops-deck-' + BUILD;
 const ENTRY = './index.html?v=' + BUILD;
 const SCRIPTS = ['./nightly.js?v=' + BUILD, './app.js?v=' + BUILD];
