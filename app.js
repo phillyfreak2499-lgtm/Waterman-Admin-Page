@@ -15,7 +15,7 @@
    employee never has to pick their store twice.
    ===================================================================== */
 
-const BUILD = "2026-11-30-tablet-updates";
+const BUILD = "2026-12-02-assistant-manager-calendar";
 
 const CONFIG = {
   // Set to false to let anyone straight in without a code.
@@ -267,6 +267,16 @@ function meetingToday(iso){
       when: "Tuesday 9 AM",
       blurb: "Managers-only. Opens in a new tab.",
       url: meetingLink("managers")
+    };
+  }
+  if(dow === 3){
+    return {
+      kind: "assistantManagers",
+      title: "Assistant Manager Meeting",
+      when: "Wednesday 9 AM",
+      blurb: "Opens the invite in Google Calendar. Use your Good Feet work account to join.",
+      action: "Open Calendar invite",
+      url: "https://www.google.com/calendar/event?eid=MjlqZzNhOXJobmd0N2JnbnRxNTc3bTB0YmtfMjAyNjEwMTRUMTQwMDAwWiB6dGVhc0Bnb29kZmVldGRmdy5jb20"
     };
   }
   if(dow === 6){
@@ -981,7 +991,8 @@ function joinMeetBtn(meet){
   if(!meet || !meet.url) return null;
   const a = document.createElement("a");
   a.className = "btn"; a.href = meet.url; a.target = "_blank"; a.rel = "noopener";
-  a.textContent = "Join 9 AM";
+  a.textContent = meet.action || "Join 9 AM";
+  if(meet.action) a.rel = "noopener noreferrer";
   a.style.textDecoration = "none";
   return a;
 }
@@ -1035,11 +1046,11 @@ function tick(){
     }
     add(nowAction("workshop", "Submit recap"));
     if(!taskDone("opening")) add(nowAction("opening", "Opening checklist"));
-  } else if(meet && day === 2 && hh < CONFIG.hours.pmStarts){
-    flag.classList.add("work"); flag.textContent = "Tuesday";
+  } else if(meet && (day === 2 || meet.kind === "assistantManagers") && hh < CONFIG.hours.pmStarts){
+    flag.classList.add("work"); flag.textContent = meet.kind === "assistantManagers" ? "Wednesday" : "Tuesday";
     title.textContent = meet.title + " · 9 AM";
     sub.textContent = meet.url
-      ? "Managers-only. Join, then finish opening."
+      ? (meet.kind === "assistantManagers" ? meet.blurb : "Managers-only. Join, then finish opening.")
       : "Paste the join link in Admin so stores can tap it here.";
     add(join);
     if(!amClear()){
@@ -2774,7 +2785,9 @@ function maybeMeetPopup(){
   if(!el) return;
   $("meetAskFlag").textContent = meet.when;
   $("meetAskTitle").textContent = meet.title + " · 9 AM";
-  $("meetAskBody").textContent = meet.blurb + " Tap Join now when you are ready.";
+  $("meetAskBody").textContent = meet.blurb + (meet.action ? "" : " Tap Join now when you are ready.");
+  $("meetAskOpen").textContent = meet.action || "Join now";
+  $("meetAskOpen").rel = meet.action ? "noopener noreferrer" : "noopener";
   $("meetAskOpen").href = meet.url;
   el.classList.add("on");
 }
@@ -2799,7 +2812,8 @@ function renderMeeting(){
   if(meet.url){
     const a = document.createElement("a");
     a.className = "btn"; a.href = meet.url; a.target = "_blank"; a.rel = "noopener";
-    a.textContent = "Join now";
+    a.textContent = meet.action || "Join now";
+    if(meet.action) a.rel = "noopener noreferrer";
     acts.appendChild(a);
   }
   slot.appendChild(box);
